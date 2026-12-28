@@ -2,12 +2,16 @@
 
 The MVP opens in a seated home theater. The viewer can switch to the living room or pool patio and look in any direction. Each location has one fixed eye point. Walking, teleporting within a room, and room-scale parallax are outside the MVP.
 
+The [player controls](player.md) and [media access design](media-access.md) describe planned behavior. The [shared core decision](adr/0002-shared-player-core.md) defines the migration from the current GDScript player. Platform investigations gate their own features independently of the shared desktop controls.
+
 | Target | Goal | Current path and gaps |
 | --- | --- | --- |
 | Browser VR (WASM) | Enter and exit immersive VR from a user gesture on WebXR-capable browsers. Keep mouse and touch viewing available without XR. | The Godot Web export runs flat on WebGL 2. WASM alone does not provide headset tracking. WebXR session handling, secure-context checks, XR input and in-browser headset tests remain open. The existing web video decoder supports Theora. |
 | Standalone VR | Run on an untethered headset, including Quest and Pico, with local playback, head tracking and controller selection. | Android OpenXR presets and vendor integrations exist. Validate actual device builds, file access, sustained frame times and resume behavior per headset. |
 | Android phone VR | Support Cardboard-style viewers with gyroscope tracking, per-eye optics and a single-button or gaze-driven interface. | The regular Android APK is flat. A phone viewer needs a dedicated stereo, distortion and sensor path plus viewer calibration. The standalone OpenXR presets do not cover this. |
 | PCVR | Run from a native PC build against an OpenXR runtime, including tethered or streamed headsets. | OpenXR detection and controller input exist. Validate runtime selection, both eyes, recentering and fallback to desktop when no headset is available. |
+| Steam Frame | Target an on-device Linux ARM64 OpenXR build first. Evaluate the Android APK as a fallback and PC streaming through the PCVR build. | The Linux ARM64 export, CI build and matching FFmpeg addon remain open. Test filesystem access, controller bindings, haptics, eye tracking when available, refresh rates and sustained playback on hardware. Benchmark foveation before enabling it. |
+| Flat desktop | Preserve Windows, Linux and macOS viewing with keyboard, mouse and gamepad controls. | Windows and Linux have FFmpeg support. Retain macOS image, MPO and Theora playback and verify the universal export. |
 
 ## Shared acceptance criteria
 
