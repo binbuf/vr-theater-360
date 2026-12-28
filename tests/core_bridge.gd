@@ -152,6 +152,64 @@ func _wait_for_browser(menu: Control) -> void:
 		await process_frame
 
 
+func _test_hidden_items(menu: Control) -> void:
+	var toggle := menu.get("_show_hidden_button") as Button
+	_check(not toggle.visible and not toggle.button_pressed, "Favorites has no folder filter and hidden items default off")
+	var folder := ProjectSettings.globalize_path("user://test_media/visibility-%d" % Time.get_ticks_usec())
+	var subfolder := folder.path_join(".folder")
+	var hidden := folder.path_join(".hidden.png")
+	var visible := folder.path_join("visible.png")
+	var unsupported := folder.path_join(".notes.txt")
+	_check(DirAccess.make_dir_recursive_absolute(subfolder) == OK, "Create dot folder")
+	var image := Image.create(8, 8, false, Image.FORMAT_RGB8)
+	_check(image.save_png(hidden) == OK and image.save_png(visible) == OK, "Create media fixtures")
+	FileAccess.open(unsupported, FileAccess.WRITE).close()
+	var native_hidden := folder.path_join("private")
+	if OS.get_name() == "Windows":
+		_check(DirAccess.make_dir_absolute(native_hidden) == OK and FileAccess.set_hidden_attribute(native_hidden, true) == OK, "Set Windows hidden attribute")
+	menu.call("_open_directory", folder)
+	await _wait_for_browser(menu)
+	var items: Array = menu.get("_browser_entries")
+	_check(toggle.visible and items.size() == 1 and items[0]["path"] == visible, "Default listing hides dot names and OS-hidden entries")
+	toggle.button_pressed = true
+	await _wait_for_browser(menu)
+	items = menu.get("_browser_entries")
+	var paths := PackedStringArray()
+	for entry: Dictionary in items:
+		paths.append(entry["path"])
+	_check(paths.has(subfolder) and paths.has(hidden) and paths.has(visible) and not paths.has(unsupported), "Show hidden keeps media filtering")
+	if OS.get_name() == "Windows":
+		_check(paths.has(native_hidden), "Show hidden reveals Windows hidden folders")
+		DirAccess.remove_absolute(native_hidden)
+	menu.call("_open_directory", subfolder)
+	await _wait_for_browser(menu)
+	menu.call("_on_up_pressed")
+	await _wait_for_browser(menu)
+	_check(toggle.button_pressed and menu.get("_browser_entries").size() == 3, "Show hidden survives folder navigation")
+	for entry: Dictionary in menu.get("_browser_entries"):
+		if entry["path"] == hidden:
+			menu.call("_on_browser_entry_pressed", entry)
+			break
+	menu.call("_on_open_pressed")
+	var video := scene.video_node
+	_check(video.current_path == hidden and video._file_list.size() == 2, "Open hidden media in folder playlist")
+	video.load_next_file()
+	_check(video.current_path == visible and video._file_list.has(hidden), "Next retains hidden playlist entries")
+	scene.show_menu()
+	toggle.button_pressed = false
+	await _wait_for_browser(menu)
+	_check(menu.get("_browser_entries").size() == 1 and menu.get("_selected_path") == "", "Hiding entries clears selection and refreshes the folder")
+	menu.call("_show_history")
+	await _wait_for_browser(menu)
+	_check(not toggle.visible and menu.get("_browser_entries").size() == 2, "History retains explicitly opened hidden media")
+	_check(video.load_media_file(hidden) and video._file_list == PackedStringArray([hidden]), "Hidden media opened with filter off plays alone")
+	scene.show_menu()
+	menu.call("_clear_history")
+	await _wait_for_browser(menu)
+	for path: String in [unsupported, visible, hidden, subfolder, folder]:
+		_check(DirAccess.remove_absolute(path) == OK, "Remove visibility fixture " + path)
+
+
 func _test_browser(menu: Control) -> void:
 	await _wait_for_browser(menu)
 	var side := menu.get("_location_box") as VBoxContainer
@@ -245,6 +303,7 @@ func _test_video_and_menu() -> void:
 	await process_frame
 	_check(int(menu.get("_active_tab")) == 4, "files tab opens")
 	await _test_browser(menu)
+	await _test_hidden_items(menu)
 	menu.call("back")
 	_check(int(menu.get("_active_tab")) == 0 and scene.is_menu_open(), "back leaves Files before closing menu")
 	menu.call("back")

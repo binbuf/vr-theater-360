@@ -89,6 +89,7 @@ var _locations: BrowserScan
 var _listing: BrowserScan
 var _breadcrumb_label: Label
 var _up_button: Button
+var _show_hidden_button: Button
 var _file_list_box: VBoxContainer
 var _file_scroll: ScrollContainer
 var _selected_label: Label
@@ -506,6 +507,10 @@ func _build_files_page(page: VBoxContainer) -> void:
 	_breadcrumb_label.clip_text = true
 	_breadcrumb_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	crumb_row.add_child(_breadcrumb_label)
+	_show_hidden_button = _button("Show hidden: Off", Vector2(248, 72), true)
+	_show_hidden_button.add_theme_font_size_override("font_size", 24)
+	_show_hidden_button.toggled.connect(_on_show_hidden_toggled)
+	crumb_row.add_child(_show_hidden_button)
 	_clear_history_button = _button("Clear history", Vector2(190, 72))
 	_clear_history_button.add_theme_font_size_override("font_size", 24)
 	_clear_history_button.pressed.connect(func() -> void: _clear_history_dialog.popup_centered(Vector2i(680, 260)))
@@ -980,9 +985,14 @@ func _exit_tree() -> void:
 	_scans.clear()
 
 
+func _on_show_hidden_toggled(enabled: bool) -> void:
+	_show_hidden_button.text = "Show hidden: On" if enabled else "Show hidden: Off"
+	_open_directory(_browser_dir)
+
+
 func _open_directory(path: String) -> void:
 	_begin_listing(BrowserScan.Kind.FOLDER, path)
-	_start_scan(_listing, _listing.list_folder.bind(_media_core, _preset()))
+	_start_scan(_listing, _listing.list_folder.bind(_media_core, _preset(), _show_hidden_button.button_pressed))
 
 
 func _show_history() -> void:
@@ -1072,6 +1082,7 @@ func _begin_listing(kind: BrowserScan.Kind, path: String = "") -> void:
 		_breadcrumb_label.text = "History"
 	elif kind == BrowserScan.Kind.FAVORITES:
 		_breadcrumb_label.text = "Favorites"
+	_show_hidden_button.visible = kind == BrowserScan.Kind.FOLDER
 	_clear_history_button.visible = kind == BrowserScan.Kind.HISTORY
 	_clear_history_button.disabled = _recents.is_empty() and _last_folder == ""
 	_breadcrumb_label.tooltip_text = _breadcrumb_label.text
@@ -1174,7 +1185,7 @@ func _on_open_pressed() -> void:
 		return
 	if _selected_folder:
 		_open_directory(_selected_path)
-	elif video_node.load_media_file(_selected_path):
+	elif video_node.load_media_file(_selected_path, _show_hidden_button.button_pressed):
 		close_requested.emit()
 	else:
 		_browser_error.text = "Cannot open this file. Check access, the drive connection, or the media format."

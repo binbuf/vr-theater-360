@@ -1,6 +1,8 @@
 extends Node3D
 class_name VideoNode
 
+const BrowserScan := preload("res://scripts/core/browser_scan.gd")
+
 const VIDEO_FILE_EXTS = ["avi", "flv", "h264", "m4v", "mkv", "mod", "mov", "mp4", "mpeg", "mpg", "ogv", "webm", "wmv"]
 const IMAGE_FILE_EXTS = ["png", "bmp", "tga", "webp", "jpg", "jpeg", "mpo"]
 const FILE_EXTS = VIDEO_FILE_EXTS + IMAGE_FILE_EXTS
@@ -69,8 +71,8 @@ var media_core: MediaCoreAdapter = null
 var current_file: String = ""
 var current_path: String = ""
 var is_loop: bool = true
-var _current_dir: String = ""
-var _file_list: Array[String] = []
+var _file_list := PackedStringArray()
+var _playlist_include_hidden: bool = false
 var _current_file_idx: int = -1
 
 var _backend_generation: int = 0
@@ -254,39 +256,23 @@ func _load_external_image(path: String) -> Image:
 
 
 func _refresh_playlist(path: String) -> void:
-	_current_dir = path.get_base_dir()
-	_file_list.clear()
-	var dir := DirAccess.open(_current_dir)
-	if dir != null:
-		var entries: Array = []
-		dir.list_dir_begin()
-		var file_name := dir.get_next()
-		while file_name != "":
-			if file_name != "." and file_name != "..":
-				var full_path := _current_dir.path_join(file_name)
-				entries.append({
-					"name": file_name,
-					"path": full_path,
-					"is_dir": dir.current_is_dir(),
-					"hidden": file_name.begins_with("."),
-				})
-			file_name = dir.get_next()
-		dir.list_dir_end()
-		var playlist: PackedStringArray = media_core.build_playlist(entries, _capability_preset())
-		for item in playlist:
-			_file_list.append(item)
-	if _file_list.is_empty():
-		_file_list.append(path)
-	_current_file_idx = media_core.playlist_index_of(PackedStringArray(_file_list), path)
+	var scan := BrowserScan.new()
+	scan.path = path.get_base_dir()
+	var entries := scan.read_folder(_playlist_include_hidden)
+	_file_list = media_core.build_playlist(entries, _capability_preset())
+	_current_file_idx = media_core.playlist_index_of(_file_list, path)
 	if _current_file_idx < 0:
+		# A favorite or history item can be hidden by the current folder filter.
+		_file_list = PackedStringArray([path])
 		_current_file_idx = 0
 
 
-func load_media_file(path: String) -> bool:
+func load_media_file(path: String, include_hidden: bool = false) -> bool:
 	var kind: int = media_core.classify_path(path, _capability_preset())
 	if kind == MEDIA_NONE:
 		push_warning("Unsupported media type: %s" % path)
 		return false
+	_playlist_include_hidden = include_hidden
 	var snap := _snapshot()
 	core.open_media(path, kind, is_loop, bool(snap.get("present", true)))
 	_drain_core_commands()
@@ -692,14 +678,14 @@ func load_next_file() -> void:
 	if _file_list.is_empty():
 		return
 	_current_file_idx = (_current_file_idx + 1) % _file_list.size()
-	load_media_file(_file_list[_current_file_idx])
+	load_media_file(_file_list[_current_file_idx], _playlist_include_hidden)
 
 
 func load_prev_file() -> void:
 	if _file_list.is_empty():
 		return
 	_current_file_idx = (_current_file_idx - 1 + _file_list.size()) % _file_list.size()
-	load_media_file(_file_list[_current_file_idx])
+	load_media_file(_file_list[_current_file_idx], _playlist_include_hidden)
 
 
 func skip_forward() -> void:

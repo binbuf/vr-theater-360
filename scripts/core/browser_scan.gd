@@ -42,27 +42,38 @@ func discover(media: MediaCoreAdapter) -> void:
 		entries.append_array(media.desktop_locations())
 
 
-func list_folder(media: MediaCoreAdapter, preset: String) -> void:
+func list_folder(media: MediaCoreAdapter, preset: String, include_hidden: bool) -> void:
+	var raw := read_folder(include_hidden)
+	if readable and not _cancel.try_wait():
+		entries = media.filter_entries(raw, preset, include_hidden)
+
+
+func read_folder(include_hidden: bool) -> Array[Dictionary]:
 	if _cancel.try_wait():
-		return
+		return []
 	var dir := DirAccess.open(path)
-	if dir == null or dir.list_dir_begin() != OK:
-		return
+	if dir == null:
+		return []
+	dir.include_hidden = include_hidden
+	dir.include_navigational = false
+	if dir.list_dir_begin() != OK:
+		return []
 	readable = true
 	var raw: Array[Dictionary] = []
 	var name := dir.get_next()
 	while name != "":
 		if _cancel.try_wait():
 			dir.list_dir_end()
-			return
-		if name != "." and name != "..":
+			return []
+		# Windows uses the hidden attribute, so also honor dot names on every OS.
+		if include_hidden or not name.begins_with("."):
 			raw.append({
 				"name": name, "path": path.path_join(name),
-				"is_dir": dir.current_is_dir(), "hidden": name.begins_with("."),
+				"is_dir": dir.current_is_dir(),
 			})
 		name = dir.get_next()
 	dir.list_dir_end()
-	entries = media.filter_entries(raw, preset, false)
+	return raw
 
 
 func list_recents(media: MediaCoreAdapter, recents: PackedStringArray) -> void:

@@ -26,7 +26,9 @@ Native location discovery, directory enumeration and history availability checks
 
 Select a row once, then use **Open** or double-click to enter a folder or open media. Keep the browser open on failure. Use rows at least 72 px tall. Folder listings currently show the first 300 matching entries. Incremental loading remains planned.
 
-List folders first and sort files deterministically by natural name with a stable tie break. Ignore hidden and system entries. Match extensions case-insensitively and exclude directories from media candidates. Rebuild the playlist on every open, even in the same folder. Use the containing folder or active library collection in browser order and select the opened item. Disable previous and next when unavailable. Revalidate recents and remember the last folder only where access persists.
+**Show hidden** starts off each session. Toggling it refreshes the current folder and applies to subsequent folders. It reveals dot-prefixed names and items marked hidden by Godot’s filesystem provider. Favorites and History remain accessible regardless of this filter. A playlist keeps the visibility setting used when opening its media. Opening a saved hidden file with the filter off plays that file alone.
+
+List folders first and sort files deterministically by natural name with a stable tie break. Match extensions case-insensitively and exclude directories from media candidates. Rebuild the playlist on every open, even in the same folder. Use the containing folder or active library collection in browser order and select the opened item. Disable previous and next when unavailable. Revalidate recents and remember the last folder only where access persists.
 
 Filter by the active backend's supported containers and image types. An extension cannot guarantee codec support. Probe when possible and handle decode failures in the UI. Test actual video and audio combinations, including unsupported codecs inside accepted containers. Preserve PNG, BMP, TGA, WebP, JPG/JPEG, stereo MPO and Theora OGV. Keep the existing Windows, Linux and Android FFmpeg paths and the macOS image and Theora export.
 
