@@ -1,6 +1,6 @@
 # 0002 · Share one C++20 player core across native and web builds
 
-Accepted on 2026-12-28. Implementation is pending.
+Accepted on 2026-12-28. M1 shared-foundation implementation started on 2026-12-28; see [Implementation status](#implementation-status) below for what is wired and what remains.
 
 ## Context
 
@@ -28,3 +28,24 @@ Native and browser builds share transition tests and behavior. The web build gai
 The WASM bridge carries state. Browser video still needs a separately validated path into Godot's WebGL 2 textures. A web extension or custom renderer integration for that path remains an open engineering question. If the pinned toolchain cannot support the bridge, revisit this decision before introducing another implementation.
 
 See [player behavior](../player.md) and [media access and platform validation](../media-access.md).
+
+## Implementation status
+
+Implemented for the native M1 foundation:
+
+- `src/core/` contains the engine-independent C++20 playback state machine, seek/hold/scrub rules, volume curve and mute, home/seat selection and calibrated screen fit, media capability/filtering/playlist/recents policy, input-profile policy, and settings schema/serialization. `tests/core/test_main.cpp` exercises the state transitions, regressions and policies (161 checks).
+- `src/gdextension/` provides thin `VRPlayerCore`, `VRHomeCore`, and `VRMediaCore` RefCounted wrappers with command/snapshot methods. The Windows x86_64 debug/release builds are produced by `tools/build_gdextension.py`; the manifest is `addons/vrplayer_core/vrplayer_core.gdextension`.
+- `scripts/core/` is the platform-neutral presentation adapter. It resolves the GDExtension classes through `ClassDB` on native builds and forwards to the WASM bridge through `JavaScriptBridge` on Web. No scene script statically references a GDExtension class, so scripts parse without the native extension (`tests/no_extension.gd`).
+- `scenes/video_node.gd` executes backend commands against `VideoStreamPlayer`, reports observations back to the core, and uses the guarded muted native refresh path for paused seeking with frame-confirmation/pending-preview handling. `scenes/home.gd`, `scenes/root.gd`, and the rebuilt menu consume core snapshots/commands.
+- `src/web/bridge.cpp` and `web/bridge.js` compile the same core with Emscripten as a standalone WASM module exposing JSON-string calls. The Godot Web export includes `web/vrplayer_core.js`, `web/vrplayer_core.wasm` and `web/bridge.js`; the adapter loads them from `res://web/` through `JavaScriptBridge` and waits for the bridge before binding root state. `web/test_bridge.js` passes under Node and a clean Web export succeeds. WebXR session/browser-video playback is still deferred; flat Web keeps the Theora/image path.
+
+- The shared media core resolves filename hints and analyzes bounded luminance samples for projection and stereo. GDScript supplies decoder frames, renders the selected mesh and eye packing, and fades the environment when crossing the Flat boundary.
+- Windows x86_64 and Android ARM64 extension builds have been exercised locally. Use the host debug extension for editor import and the matching target extension for native exports.
+
+Remaining integration and validation work
+
+- Validate Linux x86_64 and universal macOS outputs. Steam Frame still needs Linux ARM64 export and FFmpeg packaging. Android hardware playback remains unverified.
+- Browser MP4/WebM playback and WebXR session/input remain open WebXR work. The flat Web build still exposes Theora only; the core bridge and platform-neutral presentation adapter are wired.
+- Runtime input-device detection and the gaze-only menu flow are not wired into the native menu yet; only the core input-profile policy exists. Pointer input still uses the existing `MenuView` injected-mouse path rather than a new multi-profile pointer adapter.
+- OpenXR presence is wired in `root.gd`; hardware validation on a headset remains required. Cardboard/MobileVR has no backend yet.
+- Settings/recents persistence is implemented through the core serializer and menu file I/O; Android/browser storage adapters remain open.

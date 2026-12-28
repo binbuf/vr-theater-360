@@ -7,151 +7,156 @@ const FILE_EXTS = VIDEO_FILE_EXTS + IMAGE_FILE_EXTS
 
 enum PLAYBACK_STATE {STOPPED, PLAYING, PAUSED}
 signal playback_state_changed(state: PLAYBACK_STATE)
-
-var is_loop = true
+signal media_loaded
+signal screen_recenter_requested
+signal immersive_changed(active: bool)
 
 enum VIEW_MODE {VIDEO, IMAGE}
-var _view_mode = VIEW_MODE.VIDEO
-
-var mono_material
-# stereo_materials[STEREO_LAYOUT][SURFACES]
-var stereo_materials = {}
-# mpo image support
-var _texture2 = null
-var stereo_2img_material = preload("res://material/stereo_shader_2img.tres")
-
-
-var video_surface = null
 enum SURFACES {PLANE, HALF_SPHERE, SPHERE, EAC_SPHERE}
 enum STEREO_LAYOUT {SBS, TB}
 
-var surfaces = []
-var _surface_id = -1
-var _is_stereo = false #: set = set_stereo
-var _stereo_layout = STEREO_LAYOUT.SBS
+# Command/phase values mirror src/core/player_core.h.
+const CMD_LOAD := 0
+const CMD_PLAY := 1
+const CMD_PAUSE := 2
+const CMD_SEEK := 3
+const CMD_REFRESH_FRAME := 4
+const CMD_CANCEL_REFRESH := 5
+const CMD_SET_AUDIO := 6
 
-# automatically detect 180/360/flat and stereo layout from the first video frame
-@export var auto_detect_mode := true
-var _detect_seq := 0
+const PHASE_IDLE := 0
+const PHASE_LOADING := 1
+const PHASE_PLAYING := 2
+const PHASE_PAUSED := 3
+const PHASE_ENDED := 4
+const PHASE_ERROR := 5
+const PHASE_IMAGE := 6
 
-signal media_loaded
-signal screen_recenter_requested
+const MEDIA_NONE := 0
+const MEDIA_VIDEO := 1
+const MEDIA_IMAGE := 2
+
+var mono_material: StandardMaterial3D
+const STEREO_SHADER := preload("res://material/media_stereo.gdshader")
+var stereo_material := ShaderMaterial.new()
+var stereo_2img_material := ShaderMaterial.new()
+var _texture2: Texture2D = null
+
+var video_surface: MeshInstance3D = null
+var surfaces: Array[MeshInstance3D] = []
+var _surface_id: int = -1
+var _is_stereo: bool = false
+var _half_resolution := false
+var _stereo_layout: int = STEREO_LAYOUT.SBS
+var _view_mode: int = VIEW_MODE.VIDEO
+
+@export var auto_detect_mode: bool = true
+var _auto_mode: bool = true
+var _detect_seq: int = 0
 
 # A distant quad shares the baked room's effectively zero binocular disparity.
 const SCREEN_DISTANCE := 750.0
-var _screen: Vector3
-var _zoom := 1.0
-var _idle := ShaderMaterial.new()
+var _screen: Vector3 = Vector3.ZERO
+var _zoom: float = 1.0
+var _idle: ShaderMaterial = ShaderMaterial.new()
 
-@onready var player = $VideoViewport/VideoPlayer
+@onready var player: VideoStreamPlayer = $VideoViewport/VideoPlayer
 
+# Shared core and adapters. The core owns authoritative playback, home and
+# media rules; this node renders and executes backend commands.
+var core: PlayerCoreAdapter = null
+var home_core: HomeCoreAdapter = null
+var media_core: MediaCoreAdapter = null
 
-# quick file navigation
-var _file_list
-var _current_dir
-var _current_file_idx
-var current_file # for file dialog
+var current_file: String = ""
+var current_path: String = ""
+var is_loop: bool = true
+var _current_dir: String = ""
+var _file_list: Array[String] = []
+var _current_file_idx: int = -1
 
-# scrubbing by holding left/right (keyboard or VR stick / dpad)
-const SCRUB_INITIAL_SKIP := 10.0    # seconds jumped right when a direction is pressed
-const SCRUB_HOLD_DELAY := 0.35      # seconds to hold before continuous scrubbing starts
-const SCRUB_BASE_RATE := 10.0       # video seconds per real second at the start
-const SCRUB_ACCELERATION := 1.5     # rate growth per second held
-const SCRUB_MAX_RATE := 600.0       # upper limit of video seconds per real second
-const SCRUB_SEEK_STEP := 1.0        # video seconds to accumulate before seeking
-var _scrub_dir := 0
-var _scrub_hold_time := 0.0
-var _scrub_target := 0.0
-var _scrub_accum := 0.0
-
-# when seeking while paused the player is briefly resumed to refresh the frame
-const PAUSED_SEEK_PLAY_TIME := 0.1
-var _resume_pause_time := 0.0
-
-var _volume_db: float = 0.0
-var volume_db: float:
-	set(val):
-		_volume_db = val
-		if player && !is_muted():
-			player.volume_db = val
-	get:
-		return _volume_db
+var _backend_generation: int = 0
+var _backend_kind: int = MEDIA_NONE
+var _audio_gain_db: float = 0.0
+var _audio_muted: bool = false
+var _refresh_active: bool = false
+var _refresh_generation: int = 0
+var _refresh_serial: int = 0
+var _refresh_target: float = 0.0
+var _refresh_texture: Texture2D
+var _refresh_updated: bool = false
+var _refresh_deadline: int = 0
+var _image_scrub_dir: int = 0
+var _swapped_eyes: bool = false
 
 
-# Called when the node enters the scene tree for the first time.
-func _ready():
+func _ready() -> void:
+	if core == null:
+		core = PlayerCoreAdapter.new()
+	if media_core == null:
+		media_core = MediaCoreAdapter.new()
 
-	# initialize materials
-	stereo_materials = {}
-	for layout in [STEREO_LAYOUT.SBS, STEREO_LAYOUT.TB]:
-		var mats = []
-		for res in _stereo_material_paths(layout):
-			var m = load(res)
-			m.set_shader_parameter("stereo_img", $VideoViewport.get_texture())
-			m.set_shader_parameter("cross_eyes", 0)
-			mats.push_back(m)
-		stereo_materials[layout] = mats
-
+	stereo_material.shader = STEREO_SHADER
+	stereo_2img_material.shader = STEREO_SHADER
+	stereo_2img_material.set_shader_parameter("separate_images", true)
 	mono_material = StandardMaterial3D.new()
 	mono_material.albedo_texture = $VideoViewport.get_texture()
 	mono_material.flags_unshaded = true
 
-
 	# initialize surfaces
 	for i in range(SURFACES.size()):
-		surfaces.append(MeshInstance3D.new())
-		surfaces[i].scale = Vector3(1000, 1000, 1000)
-		surfaces[i].material_override = mono_material
+		var surface := MeshInstance3D.new()
+		surface.scale = Vector3(1000, 1000, 1000)
+		surface.material_override = mono_material
+		surfaces.append(surface)
 
 	surfaces[SURFACES.PLANE].mesh = QuadMesh.new()
 	_idle.shader = preload("res://material/idle.gdshader")
-
 	surfaces[SURFACES.HALF_SPHERE].mesh = load("res://geometry/half_sphere.obj")
 	surfaces[SURFACES.EAC_SPHERE].mesh = load("res://geometry/eac_sphere.obj")
 	surfaces[SURFACES.SPHERE].mesh = load("res://geometry/sphere.obj")
 
 	load_surface(SURFACES.PLANE)
+	_drain_core_commands()
 
 
 func _process(delta: float) -> void:
-	if _surface_id == SURFACES.PLANE and _screen.z > 0:
+	if _refresh_active:
+		_update_refresh()
+	elif _backend_kind == MEDIA_VIDEO and player.stream != null and not player.paused:
+		core.observe_position(player.stream_position)
+
+	core.advance(delta)
+	_drain_core_commands()
+
+	if _surface_id == SURFACES.PLANE and _screen.z > 0.0:
 		var camera := get_viewport().get_camera_3d()
 		if camera:
 			var offset := Vector3.UP * (_screen.y * SCREEN_DISTANCE / _screen.z)
 			video_surface.position = camera.global_position + offset - video_surface.basis.z * SCREEN_DISTANCE
-	if _resume_pause_time > 0.0:
-		_resume_pause_time -= delta
-		if _resume_pause_time <= 0.0:
-			_resume_pause_time = 0.0
-			player.paused = true
 
 
-## Shader materials per surface for a stereo layout (SBS = left/right halves,
-## TB = top/bottom halves). EAC only supports one layout, so both entries use
-## the same material.
-func _stereo_material_paths(layout) -> Array:
-	if layout == STEREO_LAYOUT.SBS:
-		return [
-			"res://material/stereo_shader.tres",           # PLANE (SBS)
-			"res://material/stereo_shader.tres",           # HALF_SPHERE (SBS)
-			"res://material/stereo_shader360_sbs.tres",    # SPHERE (SBS)
-			"res://material/stereo_shader360eac.tres",     # EAC_SPHERE
-		]
-	return [
-		"res://material/stereo_shader_tb.tres",            # PLANE (TB)
-		"res://material/stereo_shader_tb.tres",            # HALF_SPHERE (TB)
-		"res://material/stereo_shader360.tres",            # SPHERE (TB)
-		"res://material/stereo_shader360eac.tres",         # EAC_SPHERE
-	]
-
-
-func _notification(what):
+func _notification(what: int) -> void:
 	if what == NOTIFICATION_PREDELETE:
-		# Surfaces that are not currently displayed are kept outside the scene
-		# tree. Free them explicitly so they don't leak (or crash on exit).
 		for surface in surfaces:
 			if is_instance_valid(surface) and not surface.is_inside_tree():
 				surface.free()
+
+
+func _capability_preset() -> String:
+	if OS.has_feature("web") or not ClassDB.class_exists("FFmpegVideoStream"):
+		return "theora_only"
+	if OS.has_feature("android"):
+		return "android_ffmpeg"
+	return "desktop_ffmpeg"
+
+
+func _snapshot() -> Dictionary:
+	return core.get_snapshot()
+
+
+func get_playback_snapshot() -> Dictionary:
+	return core.get_snapshot()
 
 
 func set_screen(dimensions: Vector3) -> void:
@@ -165,19 +170,28 @@ func orient_screen(yaw: float) -> void:
 
 
 func _adjust_plane_size() -> void:
-	if _surface_id != SURFACES.PLANE or _screen.z <= 0:
+	if _surface_id != SURFACES.PLANE or _screen.z <= 0.0:
 		return
 	var aspect := 16.0 / 9.0
-	if current_file:
+	if current_file != "":
 		var texture: Texture2D = mono_material.albedo_texture
 		if _view_mode == VIEW_MODE.VIDEO:
 			texture = player.get_video_texture()
 		if texture and texture.get_height() > 0:
-			aspect = float(texture.get_width()) / texture.get_height()
-			if _is_stereo and not _texture2:
+			aspect = float(texture.get_width()) / float(texture.get_height())
+			if _is_stereo and not _texture2 and not _half_resolution:
 				aspect *= 0.5 if _stereo_layout == STEREO_LAYOUT.SBS else 2.0
+	if home_core != null:
+		var home_snap := home_core.get_snapshot()
+		var room: int = int(home_snap.get("current_room", -1))
+		if room >= 0:
+			var fit: Vector2 = home_core.fit_screen(room, aspect, _zoom, SCREEN_DISTANCE)
+			if fit.x > 0.0 and fit.y > 0.0:
+				video_surface.scale = Vector3(fit.x, fit.y, 1.0)
+				return
+	# Fallback for tests before HomeCore is linked; same calibrated formula.
 	var width := SCREEN_DISTANCE * _screen.x / _screen.z * _zoom
-	var height := minf(width / aspect, width * 9.0 / 16.0)
+	var height: float = minf(width / aspect, width * 9.0 / 16.0)
 	video_surface.scale = Vector3(height * aspect, height, 1.0)
 
 
@@ -187,211 +201,336 @@ func recenter_view() -> void:
 		return
 	var camera := get_viewport().get_camera_3d()
 	var angles := camera.global_rotation
-	angles.z = 0
+	angles.z = 0.0
 	for i in range(SURFACES.HALF_SPHERE, surfaces.size()):
 		surfaces[i].rotation = angles
 		surfaces[i].position = camera.global_position
 
 
-func _load_mpo(buffer):
-	# TODO
-	# first image
-	var img = Image.new()
+func _load_mpo(buffer: PackedByteArray) -> Image:
+	var img := Image.new()
 	img.load_jpg_from_buffer(buffer)
-
-
-	var img2 = Image.new()
-	var buffer2 = null
-
-	for i in range(3, buffer.size() - 4):
-		if buffer.subarray(i,i+3).hex_encode() == "ffd8ffe1":
-			buffer2 = buffer.subarray(i, -1)
-	if buffer2:
+	var img2 := Image.new()
+	var buffer2: PackedByteArray = PackedByteArray()
+	# The second JPEG starts at the APP1 marker ffd8ffe1 (four bytes). Compare
+	# all four bytes; the previous three-byte comparison could never match.
+	for i in range(3, buffer.size() - 3):
+		if buffer[i] == 0xff and buffer[i + 1] == 0xd8 and buffer[i + 2] == 0xff and buffer[i + 3] == 0xe1:
+			buffer2 = buffer.slice(i)
+	if buffer2.size() > 0:
 		img2.load_jpg_from_buffer(buffer2)
-		_texture2 = ImageTexture.new()
-		_texture2.create_from_image(img2)
-
+		if not img2.is_empty():
+			# ImageTexture.create_from_image() returns the created texture; keep
+			# that returned resource rather than calling the method on a new,
+			# uninitialized instance.
+			_texture2 = ImageTexture.create_from_image(img2)
 	return img
 
-# stupid workaround
-func _load_external_tex(path):
-	if not path.get_extension() in IMAGE_FILE_EXTS:
+
+func _load_external_image(path: String) -> Image:
+	var ext := path.get_extension().to_lower()
+	if not (ext in IMAGE_FILE_EXTS):
 		return null
-
-	var tex_file = FileAccess.open(path, FileAccess.READ)
-	var bytes = tex_file.get_buffer(tex_file.get_length())
-	var img = Image.new()
-	if path.ends_with(".png"):
+	var tex_file := FileAccess.open(path, FileAccess.READ)
+	if tex_file == null:
+		return null
+	var bytes := tex_file.get_buffer(tex_file.get_length())
+	var img := Image.new()
+	var lower_path := path.to_lower()
+	if lower_path.ends_with(".png"):
 		img.load_png_from_buffer(bytes)
-	if path.ends_with(".bmp"):
+	elif lower_path.ends_with(".bmp"):
 		img.load_bmp_from_buffer(bytes)
-	if path.ends_with(".tga"):
+	elif lower_path.ends_with(".tga"):
 		img.load_tga_from_buffer(bytes)
-	if path.ends_with(".webp"):
+	elif lower_path.ends_with(".webp"):
 		img.load_webp_from_buffer(bytes)
-	if path.ends_with(".jpg") or path.ends_with(".jpeg"):
+	elif lower_path.ends_with(".jpg") or lower_path.ends_with(".jpeg"):
 		img.load_jpg_from_buffer(bytes)
-	if path.ends_with(".mpo"):
+	elif lower_path.ends_with(".mpo"):
 		img = _load_mpo(bytes)
-	var imgtex = ImageTexture.create_from_image(img)
 	tex_file.close()
-	return imgtex
+	if img.is_empty():
+		return null
+	return img
 
-func load_media_file(path):
-	# try to load video
-	var texture
-	_texture2 = null # mpo support
-	_scrub_dir = 0
-	_scrub_hold_time = 0.0
-	_scrub_accum = 0.0
-	_resume_pause_time = 0.0
-	_detect_seq += 1 # cancel a pending auto-detection of the previous file
-		# try to load image
-	texture = _load_external_tex(path)
-	if texture:
-		_view_mode = VIEW_MODE.IMAGE
-		player.stop()
 
-	elif _load_video(path):
-		texture = $VideoViewport.get_texture()
-		_view_mode = VIEW_MODE.VIDEO
-	else:
-		print("ERROR: Couldn't _recognize file: %s" % path)
-		return
+func _refresh_playlist(path: String) -> void:
+	_current_dir = path.get_base_dir()
+	_file_list.clear()
+	var dir := DirAccess.open(_current_dir)
+	if dir != null:
+		var entries: Array = []
+		dir.list_dir_begin()
+		var file_name := dir.get_next()
+		while file_name != "":
+			if file_name != "." and file_name != "..":
+				var full_path := _current_dir.path_join(file_name)
+				entries.append({
+					"name": file_name,
+					"path": full_path,
+					"is_dir": dir.current_is_dir(),
+					"hidden": file_name.begins_with("."),
+				})
+			file_name = dir.get_next()
+		dir.list_dir_end()
+		var playlist: PackedStringArray = media_core.build_playlist(entries, _capability_preset())
+		for item in playlist:
+			_file_list.append(item)
+	if _file_list.is_empty():
+		_file_list.append(path)
+	_current_file_idx = media_core.playlist_index_of(PackedStringArray(_file_list), path)
+	if _current_file_idx < 0:
+		_current_file_idx = 0
 
-	if path.get_base_dir() != _current_dir:
-		_current_dir = path.get_base_dir()
-		_file_list = _get_file_list(_current_dir)
-		_current_file_idx = _file_list.find(path)
-	current_file = path.get_file()
-	_zoom = 1.0
-	media_loaded.emit()
 
+func load_media_file(path: String) -> bool:
+	var kind: int = media_core.classify_path(path, _capability_preset())
+	if kind == MEDIA_NONE:
+		push_warning("Unsupported media type: %s" % path)
+		return false
+	var snap := _snapshot()
+	core.open_media(path, kind, is_loop, bool(snap.get("present", true)))
+	_drain_core_commands()
+	return current_path == path and not _is_error()
+
+
+func _is_error() -> bool:
+	return int(_snapshot().get("phase", PHASE_IDLE)) == PHASE_ERROR
+
+
+func _load_video_stream(video: String) -> bool:
+	var has_ffmpeg := ClassDB.class_exists("FFmpegVideoStream")
+	if video.get_extension().to_lower() == "ogv":
+		# OGV is Godot's built-in Theora path; do not route it through FFmpeg
+		# (FFmpeg builds here do not include a Theora decoder).
+		var theora := VideoStreamTheora.new()
+		theora.file = video
+		player.stream = theora
+	elif has_ffmpeg:
+		var stream: Variant = ClassDB.instantiate("FFmpegVideoStream")
+		stream.set("file", video)
+		player.stream = stream
+	if player.get_video_texture() == null and video.get_extension().to_lower() != "ogv":
+		if ResourceLoader.exists(video):
+			player.stream = load(video)
+	if player.get_video_texture() == null:
+		if not has_ffmpeg:
+			push_warning("FFmpegVideoStream is not available for this video.")
+		return false
+	$VideoViewport.size = player.get_video_texture().get_size()
+	return true
+
+
+func _apply_texture(texture: Texture2D) -> void:
 	mono_material.albedo_texture = texture
-	for layout in stereo_materials:
-		for m in stereo_materials[layout]:
-			m.set_shader_parameter("stereo_img", texture)
-	if _texture2:
-		stereo_2img_material.set_shader_parameter("stereo_img", texture)
-		stereo_2img_material.set_shader_parameter("stereo_img2", _texture2)
-
+	stereo_material.set_shader_parameter("stereo_img", texture)
+	stereo_2img_material.set_shader_parameter("stereo_img", texture)
+	stereo_2img_material.set_shader_parameter("stereo_img2", _texture2)
 	_adjust_plane_size()
 	set_stereo(_is_stereo)
 
-	if _view_mode == VIEW_MODE.VIDEO and auto_detect_mode:
+
+func _backend_load(path: String, kind: int, generation: int) -> void:
+	# Media replacement is transactional: stop the previous transport before
+	# attempting the new item, so a failed replacement can never leave the old
+	# video playing behind an error state.
+	_backend_generation = generation
+	_backend_kind = kind
+	_cancel_local_refresh()
+	if player.is_playing() or not player.paused:
+		player.stop()
+		player.paused = true
+	_restore_audio()
+	current_file = ""
+	current_path = ""
+	_texture2 = null
+	_detect_seq += 1
+	_zoom = 1.0
+	_auto_mode = auto_detect_mode
+	if kind == MEDIA_IMAGE:
+		var image := _load_external_image(path)
+		if image == null:
+			_set_idle_surface()
+			core.observe_load_completed(generation, false, 0.0, "Unable to decode image")
+			return
+		_view_mode = VIEW_MODE.IMAGE
+		current_file = path.get_file()
+		current_path = path
+		_refresh_playlist(path)
+		_apply_texture(ImageTexture.create_from_image(image))
+		if _auto_mode:
+			_apply_format(media_core.detect_format(current_file, image))
+		media_loaded.emit()
+		core.observe_load_completed(generation, true, 0.0)
+		return
+
+	_view_mode = VIEW_MODE.VIDEO
+	player.paused = true
+	if not _load_video_stream(path):
+		_set_idle_surface()
+		core.observe_load_completed(generation, false, 0.0, "Unable to load video")
+		return
+	current_file = path.get_file()
+	current_path = path
+	_refresh_playlist(path)
+	_apply_texture($VideoViewport.get_texture())
+	var hints := media_core.detect_format(current_file)
+	if _auto_mode:
+		_apply_format(hints)
+	media_loaded.emit()
+	var duration: float = maxf(0.0, player.get_stream_length())
+	core.observe_load_completed(generation, true, duration)
+	if _auto_mode and not bool(hints.get("complete_hints", false)):
 		_auto_detect_mode(_detect_seq, path)
 
 
-func _load_video(video):
-	# FFmpegVideoStream is provided by the EIRTeam.FFmpeg GDExtension
-	# (see README). Look it up at runtime so the project still loads and runs
-	# with built-in video formats if the addon isn't installed.
-	var has_ffmpeg = ClassDB.class_exists("FFmpegVideoStream")
-	if has_ffmpeg:
-		var stream = ClassDB.instantiate("FFmpegVideoStream")
-		stream.file = video
-		player.stream = stream
-	#var stream = VideoStreamGDNative.new()
-	#stream.set_file(video)
-	#player.stream = stream
-
-	if(!player.get_video_texture()):
-		# fallback option: Godot's built-in Theora stream (.ogv)
-		if video.get_extension().to_lower() == "ogv":
-			var theora = VideoStreamTheora.new()
-			theora.file = video
-			player.stream = theora
-		elif ResourceLoader.exists(video):
-			player.stream = load(video)
-	if(!player.get_video_texture()):
-		if not has_ffmpeg:
-			print("FFmpegVideoStream is not available. Install the EIRTeam.FFmpeg addon to play this video format.")
-		print("ERROR: Couldn't load video")
-		return false
-
-	$VideoViewport.size = player.get_video_texture().get_size()
-	player.play()
-	playback_state_changed.emit(PLAYBACK_STATE.PLAYING)
-	player.paused = false
-	return true
-
-func _clamp_video_position(p: float) -> float:
-	var length = player.get_stream_length()
-	if length > 0.0:
-		p = min(p, length)
-	return max(p, 0.0)
+func _set_idle_surface() -> void:
+	load_surface(SURFACES.PLANE)
+	_adjust_plane_size()
+	set_stereo(_is_stereo)
 
 
-func _seek_video(p: float):
-	if player.stream == null:
+func _backend_play(generation: int) -> void:
+	if generation != _backend_generation or _backend_kind != MEDIA_VIDEO:
 		return
-	player.stream_position = p
-	if player.paused or _resume_pause_time > 0.0:
-		# VideoStreamPlayer only decodes and uploads a new frame while it is
-		# playing, so keep it running for a moment after a seek while paused,
-		# then pause again in _process().
-		_resume_pause_time = PAUSED_SEEK_PLAY_TIME
+	if _refresh_active:
+		_cancel_local_refresh()
+	_restore_audio()
+	if not player.is_playing():
+		player.play()
+	player.paused = false
+	core.observe_play_confirmed(generation)
+	playback_state_changed.emit(PLAYBACK_STATE.PLAYING)
+
+
+func _backend_pause(generation: int) -> void:
+	if generation != _backend_generation:
+		return
+	if _refresh_active:
+		_cancel_local_refresh()
+	if player.is_playing():
+		player.paused = true
+	_restore_audio()
+	core.observe_transport_stopped(generation)
+	playback_state_changed.emit(PLAYBACK_STATE.PAUSED)
+
+
+func _backend_seek(generation: int, target: float) -> void:
+	if generation != _backend_generation or player.stream == null:
+		return
+	player.stream_position = maxf(0.0, target)
+
+
+func _backend_refresh(generation: int, serial: int, target: float) -> void:
+	if generation != _backend_generation or _backend_kind != MEDIA_VIDEO or player.stream == null:
+		return
+	_cancel_local_refresh()
+	_refresh_texture = player.get_video_texture()
+	if _refresh_texture == null:
+		return
+	_refresh_active = true
+	_refresh_generation = generation
+	_refresh_serial = serial
+	_refresh_target = target
+	_refresh_updated = false
+	_refresh_deadline = Time.get_ticks_msec() + 150
+	# Theora uploads synchronously on seek. Other decoders may need a muted
+	# step. Observe the decoder texture directly to avoid GPU readback.
+	_refresh_texture.changed.connect(_on_decoder_frame)
+	player.volume = 0.0
+	player.paused = true
+	player.stream_position = maxf(0.0, target)
+	if not _refresh_updated and player.is_playing():
 		player.paused = false
 
 
-# p in seconds
-func set_video_position(p):
-	p = _clamp_video_position(p)
-	if abs(player.stream_position - p) > 1.0:
-		_seek_video(p)
+func _on_decoder_frame() -> void:
+	_refresh_updated = true
 
 
-## Feed the current scrub input. direction: -1 = left/back, 0 = none, 1 = right/forward.
-## Holding a direction scrubs continuously after a short delay, accelerating over time.
-func set_scrub(direction: int, delta: float, strength: float = 1.0):
-	if _view_mode != VIEW_MODE.VIDEO:
-		# images: step to the previous/next file once per press
-		if direction != 0 and direction != _scrub_dir:
-			if direction < 0:
-				load_prev_file()
-			else:
-				load_next_file()
-		_scrub_dir = direction
-		return
-	if direction == 0 or player.stream == null:
-		_scrub_dir = 0
-		_scrub_hold_time = 0.0
-		_scrub_accum = 0.0
-		return
-	if direction != _scrub_dir:
-		# initial press: skip immediately, continuous scrubbing starts after a delay
-		_scrub_dir = direction
-		_scrub_hold_time = 0.0
-		_scrub_accum = 0.0
-		_scrub_target = _clamp_video_position(player.stream_position + direction * SCRUB_INITIAL_SKIP)
-		_seek_video(_scrub_target)
-		return
-	_scrub_hold_time += delta
-	if _scrub_hold_time < SCRUB_HOLD_DELAY:
-		return
-	var held = _scrub_hold_time - SCRUB_HOLD_DELAY
-	var rate = min(SCRUB_BASE_RATE * (1.0 + held * SCRUB_ACCELERATION), SCRUB_MAX_RATE)
-	rate *= clamp(strength, 0.25, 1.0)
-	_scrub_accum += rate * delta * direction
-	if abs(_scrub_accum) >= SCRUB_SEEK_STEP:
-		_scrub_target = _clamp_video_position(_scrub_target + _scrub_accum)
-		_scrub_accum = 0.0
-		_seek_video(_scrub_target)
+func _update_refresh() -> void:
+	if _refresh_updated and absf(player.stream_position - _refresh_target) <= 0.5:
+		_cancel_local_refresh()
+		core.observe_refreshed(_refresh_generation, _refresh_serial, _refresh_target)
+	elif Time.get_ticks_msec() >= _refresh_deadline:
+		# A decoder that cannot confirm a frame keeps the preview pending.
+		_cancel_local_refresh()
 
 
-func set_stereo(is_stereo):
-	if !is_stereo:
-		video_surface.material_override = mono_material
-		_is_stereo = false
+func _cancel_local_refresh() -> void:
+	if not _refresh_active:
+		return
+	_refresh_active = false
+	_refresh_texture.changed.disconnect(_on_decoder_frame)
+	_refresh_texture = null
+	player.paused = true
+	_restore_audio()
+
+
+func _backend_cancel_refresh(_serial: int) -> void:
+	_cancel_local_refresh()
+
+
+func _backend_audio(gain_db: float, muted: bool) -> void:
+	_audio_gain_db = gain_db
+	_audio_muted = muted
+	if not _refresh_active:
+		_restore_audio()
+
+
+func _restore_audio() -> void:
+	if player == null:
+		return
+	if _audio_muted or _audio_gain_db <= -79.0:
+		player.volume = 0.0
 	else:
-		video_surface.material_override = stereo_materials[_stereo_layout][_surface_id]
-		_is_stereo = true
+		player.volume = 1.0
+		player.volume_db = clampf(_audio_gain_db, -79.0, 0.0)
 
-		# mpo support
-		if _texture2:
-			video_surface.material_override = stereo_2img_material
-	if not current_file and _surface_id == SURFACES.PLANE:
+
+func _drain_core_commands() -> void:
+	var guard := 0
+	while guard < 128:
+		guard += 1
+		var commands: Array = core.drain_commands()
+		if commands.is_empty():
+			break
+		for command_variant in commands:
+			var command: Dictionary = command_variant
+			var type: int = int(command.get("type", -1))
+			var generation: int = int(command.get("generation", 0))
+			var serial: int = int(command.get("serial", 0))
+			var value: float = float(command.get("value", 0.0))
+			match type:
+				CMD_LOAD:
+					_backend_load(str(command.get("text", "")), int(value), generation)
+				CMD_PLAY:
+					_backend_play(generation)
+				CMD_PAUSE:
+					_backend_pause(generation)
+				CMD_SEEK:
+					_backend_seek(generation, value)
+				CMD_REFRESH_FRAME:
+					_backend_refresh(generation, serial, value)
+				CMD_CANCEL_REFRESH:
+					_backend_cancel_refresh(serial)
+				CMD_SET_AUDIO:
+					_backend_audio(value, bool(command.get("flag", false)))
+
+
+func set_stereo(is_stereo: bool) -> void:
+	_is_stereo = is_stereo
+	if current_file.is_empty() and _surface_id == SURFACES.PLANE:
 		video_surface.material_override = _idle
+	elif _is_stereo and _texture2 != null:
+		video_surface.material_override = stereo_2img_material
+	elif _is_stereo:
+		stereo_material.set_shader_parameter("top_bottom", _stereo_layout == STEREO_LAYOUT.TB)
+		stereo_material.set_shader_parameter("eac", _surface_id == SURFACES.EAC_SPHERE)
+		video_surface.material_override = stereo_material
+	else:
+		video_surface.material_override = mono_material
 	_adjust_plane_size()
 
 
@@ -407,193 +546,272 @@ func get_stereo_layout() -> int:
 	return _stereo_layout
 
 
-## Switch between side-by-side and top-bottom stereo layouts.
-func set_stereo_layout(layout: int):
+func is_auto_mode() -> bool:
+	return _auto_mode
+
+
+func set_stereo_layout(layout: int) -> void:
 	_stereo_layout = layout
 	if _is_stereo:
 		set_stereo(true)
 
 
-## Manual projection change from the menu: use the traditional stereo layout
-## for that projection (SBS for flat/180, TB for 360/EAC) and stop any pending
-## auto-detection from overriding the choice.
-func set_projection(surface_id: int):
+func set_stereo_manual(is_stereo: bool, layout: int = -1) -> void:
+	_auto_mode = false
 	cancel_auto_detect()
-	if surface_id in [SURFACES.PLANE, SURFACES.HALF_SPHERE]:
-		_stereo_layout = STEREO_LAYOUT.SBS
-	else:
-		_stereo_layout = STEREO_LAYOUT.TB
+	if layout >= 0 and layout <= STEREO_LAYOUT.TB:
+		_stereo_layout = layout
+	set_stereo(is_stereo)
+
+
+func set_projection(surface_id: int) -> void:
+	_auto_mode = false
+	cancel_auto_detect()
 	load_surface(surface_id)
 
 
-func cancel_auto_detect():
+func cancel_auto_detect() -> void:
 	_detect_seq += 1
 
 
-## Grabs an early frame of the current video and applies the detected
-## projection / stereo layout if the detector is confident.
-func _auto_detect_mode(seq: int, path: String):
+func rerun_auto_detect() -> void:
+	_auto_mode = true
+	_detect_seq += 1
+	if current_path.is_empty():
+		return
+	if _view_mode == VIEW_MODE.IMAGE:
+		_detect_image(mono_material.albedo_texture)
+	else:
+		_apply_format(media_core.detect_format(current_file))
+		_auto_detect_mode(_detect_seq, current_path)
+
+
+func _detect_image(texture: Texture2D) -> void:
+	var image: Image = texture.get_image() if DisplayServer.get_name() != "headless" else null
+	_apply_format(media_core.detect_format(current_file, image))
+
+
+func _apply_format(result: Dictionary) -> void:
+	if result.is_empty():
+		return
+	_stereo_layout = int(result["layout"])
+	_half_resolution = bool(result["half_resolution"])
+	_apply_eye_order(bool(result["swap"]))
+	load_surface(int(result["projection"]))
+	set_stereo(bool(result["stereo"]) or _texture2 != null)
+
+
+func _auto_detect_mode(seq: int, path: String) -> void:
 	if DisplayServer.get_name() == "headless":
 		return
-	var result := {}
-	# A video can start with a black/fade-in frame; try a few frames and retry
-	# a little later when the frame has no usable content.
-	for attempt in range(4):
-		var img: Image = null
-		for i in range(8):
-			await get_tree().process_frame
-			if seq != _detect_seq or _view_mode != VIEW_MODE.VIDEO:
-				return
-			await RenderingServer.frame_post_draw
-			if seq != _detect_seq or _view_mode != VIEW_MODE.VIDEO:
-				return
-			img = $VideoViewport.get_texture().get_image()
-			if img != null and not img.is_empty():
-				break
-		if img == null or img.is_empty():
-			return
-		result = MediaDetector.detect(img, path.get_file())
-		if result["debug"]["informative"]:
-			break
-		await get_tree().create_timer(0.4).timeout
+	# A clip may start on a black frame. Retry briefly, never letting a
+	# delayed read override a different item or a manual selection.
+	for attempt in 4:
+		if attempt > 0:
+			await get_tree().create_timer(0.4).timeout
+		await RenderingServer.frame_post_draw
 		if seq != _detect_seq or _view_mode != VIEW_MODE.VIDEO:
 			return
-		result = {}
-	if result.is_empty() or seq != _detect_seq or _view_mode != VIEW_MODE.VIDEO:
-		return
-	if not result["debug"]["informative"]:
-		return
-	# MediaDetector.Mode / Layout values match SURFACES / STEREO_LAYOUT
-	_stereo_layout = result["layout"]
-	load_surface(result["projection"])
-	set_stereo(result["stereo"])
-	print("auto-detected %s: projection=%d stereo=%s layout=%d (confidence %.2f)" % [
-		path.get_file(), result["projection"], str(result["stereo"]), result["layout"], result["confidence"]])
+		var img: Image = player.get_video_texture().get_image()
+		if img == null or img.is_empty():
+			continue
+		var result := media_core.detect_format(path.get_file(), img)
+		if bool(result.get("informative", false)):
+			_apply_format(result)
+			return
 
 
-func load_surface(surface_id):
-	if surface_id == _surface_id:
+func load_surface(surface_id: int) -> void:
+	if surface_id == _surface_id or surface_id < 0 or surface_id >= surfaces.size():
 		return
-
 	if video_surface:
 		remove_child(video_surface)
 	video_surface = surfaces[surface_id]
 	add_child(video_surface)
+	var was_immersive := _surface_id > SURFACES.PLANE
 	_surface_id = surface_id
-	_adjust_plane_size()
-	set_stereo(_is_stereo) # refresh material
+	set_stereo(_is_stereo)
+	var immersive := _surface_id != SURFACES.PLANE
+	if immersive != was_immersive:
+		immersive_changed.emit(immersive)
 
-func toggle_pause():
-	if _resume_pause_time > 0.0:
-		# a paused seek is currently refreshing its frame; pause it right away
-		_resume_pause_time = 0.0
-		player.paused = true
-		playback_state_changed.emit(PLAYBACK_STATE.PAUSED)
-		return
-	if player.is_playing():
-		if player.paused:
-			player.paused = false
-			playback_state_changed.emit(PLAYBACK_STATE.PLAYING)
 
-		else:
-			player.paused = true
-			playback_state_changed.emit(PLAYBACK_STATE.PAUSED)
-	else:
-		player.play()
-		#set_video_position(0)
-		playback_state_changed.emit(PLAYBACK_STATE.PLAYING)
+func toggle_pause() -> void:
+	core.toggle_play_pause()
+	_drain_core_commands()
 
 
 func zoom_in() -> void:
-	if _surface_id == SURFACES.PLANE and current_file:
+	if _surface_id == SURFACES.PLANE and current_file != "":
 		_zoom = minf(_zoom * 1.125, 4.0)
 		_adjust_plane_size()
 
 
 func zoom_out() -> void:
-	if _surface_id == SURFACES.PLANE and current_file:
+	if _surface_id == SURFACES.PLANE and current_file != "":
 		_zoom = maxf(_zoom / 1.125, 0.25)
 		_adjust_plane_size()
 
 
-func _on_video_player_finished():
-	if _resume_pause_time > 0.0:
-		# reached the end while refreshing a paused seek: don't loop, stay paused
-		_resume_pause_time = 0.0
-		player.paused = true
-		playback_state_changed.emit(PLAYBACK_STATE.PAUSED)
+func reset_zoom() -> void:
+	_zoom = 1.0
+	_adjust_plane_size()
+
+
+func get_zoom() -> float:
+	return _zoom
+
+
+func _on_video_player_finished() -> void:
+	if _refresh_active:
+		# EOF alone cannot confirm a decoded preview.
+		_update_refresh()
+		_cancel_local_refresh()
 		return
-	if is_loop:
-		set_video_position(0)
-		player.play()
-		print("start again")
-	else:
+	core.observe_ended(_backend_generation)
+	_drain_core_commands()
+	if int(_snapshot().get("phase", PHASE_IDLE)) == PHASE_ENDED:
 		playback_state_changed.emit(PLAYBACK_STATE.STOPPED)
 
-func set_swap_eyes(swap_eyes):
-	for layout in stereo_materials:
-		for m in stereo_materials[layout]:
-			m.set_shader_parameter("cross_eyes", int(swap_eyes))
-	stereo_2img_material.set_shader_parameter("cross_eyes", int(swap_eyes))
 
-## STATIC UTILITY FUNCTION
-func _get_file_list(dir_path):
-	var files = []
-	var dir = DirAccess.open(dir_path)
-	dir.list_dir_begin() # TODOConverter3To4 fill missing arguments https://github.com/godotengine/godot/pull/40547
-	while true:
-		var file = dir.get_next()
-		if file.get_extension() in FILE_EXTS:
-			files.push_back(file)
-		elif file == "":
-			return files
+func set_swap_eyes(swap_eyes: bool) -> void:
+	_auto_mode = false
+	cancel_auto_detect()
+	_apply_eye_order(swap_eyes)
 
-func load_next_file():
-	if not _file_list:
+
+func _apply_eye_order(swap_eyes: bool) -> void:
+	_swapped_eyes = swap_eyes
+	stereo_material.set_shader_parameter("swap_eyes", swap_eyes)
+	stereo_2img_material.set_shader_parameter("swap_eyes", swap_eyes)
+
+
+func _is_swapped_eyes() -> bool:
+	return _swapped_eyes
+
+
+func load_next_file() -> void:
+	if _file_list.is_empty():
 		return
-	if _current_file_idx + 1 < _file_list.size():
-		_current_file_idx += 1
-	else:
-		_current_file_idx = 0
-	load_media_file(_current_dir + '/' + _file_list[_current_file_idx])
-func load_prev_file():
-	if not _file_list:
+	_current_file_idx = (_current_file_idx + 1) % _file_list.size()
+	load_media_file(_file_list[_current_file_idx])
+
+
+func load_prev_file() -> void:
+	if _file_list.is_empty():
 		return
-	if _current_file_idx > 0:
-		_current_file_idx -= 1
-	else:
-		_current_file_idx = _file_list.size() - 1
-	load_media_file(_current_dir + '/' + _file_list[_current_file_idx])
+	_current_file_idx = (_current_file_idx - 1 + _file_list.size()) % _file_list.size()
+	load_media_file(_file_list[_current_file_idx])
 
 
-func skip_forward():
-	print("skip forward")
-	set_video_position(player.stream_position + 10)
+func skip_forward() -> void:
+	core.seek_tap(1)
+	_drain_core_commands()
 
-func skip_backward():
-	set_video_position(player.stream_position - 10)
 
-func press_left():
+func skip_backward() -> void:
+	core.seek_tap(-1)
+	_drain_core_commands()
+
+
+func press_left() -> void:
 	if _view_mode == VIEW_MODE.VIDEO:
 		skip_backward()
 	else:
 		load_prev_file()
-func press_right():
+
+
+func press_right() -> void:
 	if _view_mode == VIEW_MODE.VIDEO:
 		skip_forward()
 	else:
 		load_next_file()
 
 
-func set_mute(val: bool):
-	if val:
-		player.volume = 0
-	else:
-		player.volume_db = volume_db
-func is_muted():
-	return player && player.volume == 0
+func set_video_position(p: float) -> void:
+	core.seek_to(p)
+	_drain_core_commands()
 
-func raise_volume():
-	volume_db += 5
-func lower_volume():
-	volume_db -= 5
+
+func set_scrub(direction: int, delta: float, strength: float = 1.0) -> void:
+	if _view_mode != VIEW_MODE.VIDEO:
+		if direction != 0 and direction != _image_scrub_dir:
+			if direction < 0:
+				load_prev_file()
+			else:
+				load_next_file()
+		_image_scrub_dir = direction
+		return
+	core.scrub_update(direction, delta, strength)
+	_drain_core_commands()
+
+
+func set_loop(loop: bool) -> void:
+	is_loop = loop
+	core.set_loop(loop)
+
+
+func set_presence(present: bool) -> void:
+	core.set_presence(present)
+	_drain_core_commands()
+
+
+func set_volume_percent(percent: float) -> void:
+	core.set_volume_percent(percent)
+	_drain_core_commands()
+
+
+func adjust_volume_percent(delta_percent: float) -> void:
+	core.adjust_volume_percent(delta_percent)
+	_drain_core_commands()
+
+
+func toggle_mute() -> void:
+	core.toggle_mute()
+	_drain_core_commands()
+
+
+func set_mute(val: bool) -> void:
+	core.set_muted(val)
+	_drain_core_commands()
+
+
+func is_muted() -> bool:
+	return bool(_snapshot().get("muted", false))
+
+
+func raise_volume() -> void:
+	adjust_volume_percent(5.0)
+
+
+func lower_volume() -> void:
+	adjust_volume_percent(-5.0)
+
+
+func press_seek(direction: int) -> void:
+	core.press_seek(direction)
+	_drain_core_commands()
+
+
+func release_seek() -> void:
+	core.release_seek()
+	_drain_core_commands()
+
+
+func seek_tap(direction: int) -> void:
+	core.seek_tap(direction)
+	_drain_core_commands()
+
+
+func begin_scrub_interaction() -> void:
+	core.begin_scrub_interaction()
+
+
+func scrub_to(target: float) -> void:
+	core.scrub_to(target)
+	_drain_core_commands()
+
+
+func end_scrub_interaction() -> void:
+	core.end_scrub_interaction()
+	_drain_core_commands()

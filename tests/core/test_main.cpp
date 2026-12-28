@@ -1,0 +1,767 @@
+#include "home_core.h"
+#include "input_policy.h"
+#include "media_core.h"
+#include "player_core.h"
+#include "settings.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <string>
+#include <vector>
+
+using namespace vrplayer;
+
+namespace {
+int g_failures = 0;
+int g_checks = 0;
+
+void expect(bool condition, const std::string& message) {
+    ++g_checks;
+    if (!condition) {
+        ++g_failures;
+        std::cerr << "FAIL: " << message << "\n";
+    }
+}
+
+bool near(double a, double b, double eps = 1e-6) {
+    return std::abs(a - b) <= eps;
+}
+
+bool has_command(const std::vector<BackendCommand>& commands, CommandType type, double value = 0.0, bool check_value = false) {
+    for (const BackendCommand& command : commands) {
+        if (command.type == type && (!check_value || near(command.value, value, 1e-3))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+BackendCommand last_command(const std::vector<BackendCommand>& commands, CommandType type) {
+    BackendCommand result;
+    bool found = false;
+    for (const BackendCommand& command : commands) {
+        if (command.type == type) {
+            result = command;
+            found = true;
+        }
+    }
+    expect(found, "expected command not found");
+    return result;
+}
+
+std::vector<BackendCommand> take(PlayerCore& core) {
+    return core.drain_commands();
+}
+
+void test_playback_basic_and_presence() {
+    PlayerCore core;
+    PlaybackSnapshot snap = core.snapshot();
+    expect(snap.phase == PlaybackPhase::Idle, "initial phase idle");
+
+    core.open_media("/media/clip.mp4", MediaKind::Video, true, true);
+    auto cmds = take(core);
+    expect(cmds.size() == 1 && cmds[0].type == CommandType::Load, "open emits Load");
+    expect(cmds[0].text == "/media/clip.mp4", "Load carries path");
+    snap = core.snapshot();
+    expect(snap.phase == PlaybackPhase::Loading, "open enters Loading");
+    expect(snap.desired_playing, "open sets play intent");
+    expect((snap.pause_reasons & kPauseLoading) != 0, "loading reason set");
+
+    const auto gen = snap.generation;
+    core.observe_load_completed(gen, true, 120.0);
+    cmds = take(core);
+    expect(has_command(cmds, CommandType::Play), "load completion requests Play");
+    snap = core.snapshot();
+    expect(!snap.transport_playing, "transport is not playing before confirmation");
+    expect(snap.phase == PlaybackPhase::Paused, "awaiting confirmation is paused");
+    core.observe_play_confirmed(gen);
+    snap = core.snapshot();
+    expect(snap.transport_playing, "Play confirmation establishes transport playing");
+    expect(snap.phase == PlaybackPhase::Playing, "phase Playing after confirmation");
+
+    // Manual pause survives presence changes.
+    core.toggle_play_pause();
+    cmds = take(core);
+    expect(has_command(cmds, CommandType::Pause), "pause emits Pause");
+    snap = core.snapshot();
+    expect(!snap.desired_playing && (snap.pause_reasons & kPauseUser) != 0, "manual pause sets USER");
+    core.set_presence(false);
+    cmds = take(core);
+    expect(!has_command(cmds, CommandType::Play), "presence loss does not play");
+    snap = core.snapshot();
+    expect((snap.pause_reasons & kPausePresence) != 0, "presence reason set while paused");
+    core.set_presence(true);
+    cmds = take(core);
+    expect(!has_command(cmds, CommandType::Play), "presence return does not override manual pause");
+    snap = core.snapshot();
+    expect(!snap.desired_playing && (snap.pause_reasons & kPauseUser) != 0, "USER survives presence return");
+
+    // Play while absent clears USER but remains blocked until presence returns.
+    core.set_presence(false);
+    core.toggle_play_pause();
+    cmds = take(core);
+    expect(!has_command(cmds, CommandType::Play), "play while absent does not start");
+    snap = core.snapshot();
+    expect(snap.desired_playing && (snap.pause_reasons & kPauseUser) == 0, "play clears USER while absent");
+    expect((snap.pause_reasons & kPausePresence) != 0, "PRESENCE still blocks");
+    core.set_presence(true);
+    cmds = take(core);
+    expect(has_command(cmds, CommandType::Play), "presence return starts eligible playback");
+    core.observe_play_confirmed(gen);
+
+    // Presence loss while playing pauses and return resumes.
+    core.set_presence(false);
+    cmds = take(core);
+    expect(has_command(cmds, CommandType::Pause), "presence loss pauses playing transport");
+    core.set_presence(true);
+    cmds = take(core);
+    expect(has_command(cmds, CommandType::Play), "presence return resumes playing");
+    core.observe_play_confirmed(gen);
+
+    // Loading can finish while absent, but playback waits for presence.
+    core.open_media("/media/second.mp4", MediaKind::Video, true, true);
+    take(core);
+    core.set_presence(false);
+    take(core);
+    core.observe_load_completed(core.snapshot().generation, true, 60.0);
+    cmds = take(core);
+    expect(!has_command(cmds, CommandType::Play), "load completion while absent does not play");
+    snap = core.snapshot();
+    expect(snap.loaded && (snap.pause_reasons & kPausePresence) != 0, "loaded while absent is paused by presence");
+    core.set_presence(true);
+    cmds = take(core);
+    expect(has_command(cmds, CommandType::Play), "presence return starts loaded media");
+}
+
+void test_paused_refresh_and_seek() {
+    PlayerCore core;
+    core.open_media("/media/clip.mp4", MediaKind::Video, false, true);
+    take(core);
+    core.observe_load_completed(core.snapshot().generation, true, 300.0);
+    take(core);
+    core.observe_play_confirmed(core.snapshot().generation);
+    core.toggle_play_pause();  // manual pause
+    take(core);
+
+    // Paused seek uses RefreshFrame, not Play, and does not advance transport.
+    core.seek_tap(1);
+    auto cmds = take(core);
+    expect(has_command(cmds, CommandType::RefreshFrame), "paused tap emits RefreshFrame");
+    expect(!has_command(cmds, CommandType::Play), "paused tap does not emit Play");
+    auto snap = core.snapshot();
+    expect(near(snap.position, 30.0) && snap.seeking, "paused tap previews target immediately");
+    expect(snap.phase == PlaybackPhase::Paused && !snap.transport_playing, "paused state preserved during refresh");
+    const auto refresh = last_command(cmds, CommandType::RefreshFrame);
+    expect(near(refresh.value, 30.0), "refresh target is 30");
+    core.observe_refreshed(snap.generation, refresh.serial, 30.0);
+    snap = core.snapshot();
+    expect(near(snap.position, 30.0) && !snap.seeking && !snap.refresh_active, "refresh completion clears pending");
+    expect(snap.phase == PlaybackPhase::Paused, "still paused after refresh");
+
+    // While absent, refresh is deferred and no backend command is emitted.
+    core.set_presence(false);
+    take(core);
+    core.seek_tap(1);
+    cmds = take(core);
+    expect(!has_command(cmds, CommandType::RefreshFrame), "no refresh while absent");
+    expect(!has_command(cmds, CommandType::Play), "no play while absent");
+    snap = core.snapshot();
+    expect(near(snap.position, 60.0) && snap.seeking, "deferred target still previews");
+    core.set_presence(true);
+    cmds = take(core);
+    expect(has_command(cmds, CommandType::RefreshFrame), "deferred refresh runs on presence return");
+    expect(!has_command(cmds, CommandType::Play), "deferred refresh does not play");
+    const auto deferred = last_command(cmds, CommandType::RefreshFrame);
+    core.observe_refreshed(snap.generation, deferred.serial, 60.0);
+    snap = core.snapshot();
+    expect(near(snap.position, 60.0) && !snap.seeking, "deferred refresh completes at target");
+    core.advance(0.12);
+    take(core);
+
+    // An in-flight refresh is cancelled on presence loss.
+    core.seek_tap(1);
+    cmds = take(core);
+    const auto active = last_command(cmds, CommandType::RefreshFrame);
+    core.set_presence(false);
+    cmds = take(core);
+    expect(has_command(cmds, CommandType::CancelRefresh), "presence loss cancels in-flight refresh");
+    core.observe_refreshed(snap.generation, active.serial, 90.0);
+    snap = core.snapshot();
+    expect(near(snap.position, 90.0) && snap.seeking, "cancelled refresh does not clear pending target");
+    core.set_presence(true);
+    take(core);
+}
+
+void test_regressions() {
+    // Paused refresh in flight, then immediate Play: cancel refresh, seek to
+    // the pending target, and request Play; refresh completion cannot pause
+    // the resumed transport.
+    PlayerCore core;
+    core.open_media("/media/clip.mp4", MediaKind::Video, false, true);
+    take(core);
+    const auto gen = core.snapshot().generation;
+    core.observe_load_completed(gen, true, 300.0);
+    take(core);
+    core.observe_play_confirmed(gen);
+    core.toggle_play_pause();
+    take(core);
+    core.seek_tap(1);
+    auto cmds = take(core);
+    const auto refresh = last_command(cmds, CommandType::RefreshFrame);
+    expect(near(refresh.value, 30.0), "regression: paused tap emits refresh at 30");
+    core.toggle_play_pause();
+    cmds = take(core);
+    expect(has_command(cmds, CommandType::CancelRefresh), "regression: resuming cancels in-flight refresh");
+    expect(has_command(cmds, CommandType::Seek, 30.0, true), "regression: resuming seeks pending target");
+    expect(has_command(cmds, CommandType::Play), "regression: resuming requests Play");
+    core.observe_play_confirmed(gen);
+    auto snap = core.snapshot();
+    expect(snap.transport_playing && !snap.refresh_active, "regression: resumed transport has no active refresh");
+    core.observe_position(30.0);
+    core.observe_position(31.0);
+    snap = core.snapshot();
+    expect(near(snap.position, 31.0) && !snap.seeking, "regression: resumed transport advances past target");
+    expect(!has_command(take(core), CommandType::Pause), "regression: no late Pause after resuming");
+
+    // Auto-pause opt-out: headset absence neither pauses nor adds PRESENCE.
+    PlayerCore no_pause;
+    no_pause.set_auto_pause_on_presence_loss(false);
+    no_pause.open_media("/media/clip.mp4", MediaKind::Video, false, true);
+    take(no_pause);
+    const auto npgen = no_pause.snapshot().generation;
+    no_pause.observe_load_completed(npgen, true, 100.0);
+    take(no_pause);
+    no_pause.observe_play_confirmed(npgen);
+    no_pause.set_presence(false);
+    cmds = take(no_pause);
+    snap = no_pause.snapshot();
+    expect(!has_command(cmds, CommandType::Pause), "regression: opt-out emits no Pause on absence");
+    expect(snap.transport_playing && snap.desired_playing, "regression: opt-out keeps playing while absent");
+    expect((snap.pause_reasons & kPausePresence) == 0, "regression: opt-out does not set PRESENCE");
+    expect(!snap.present, "regression: absence is still tracked");
+    no_pause.set_presence(true);
+    expect(take(no_pause).empty(), "regression: return under opt-out emits nothing");
+    no_pause.set_presence(false);
+    take(no_pause);
+    no_pause.set_auto_pause_on_presence_loss(true);
+    cmds = take(no_pause);
+    expect(has_command(cmds, CommandType::Pause), "regression: enabling auto-pause while absent pauses");
+
+    // Fractional joystick volume adjustments accumulate before 5% quantization.
+    PlayerCore volume;
+    volume.set_volume_percent(50.0);
+    take(volume);
+    for (int i = 0; i < 10; ++i) {
+        volume.adjust_volume_percent(0.84);
+    }
+    snap = volume.snapshot();
+    expect(near(snap.volume_percent, 60.0), "regression: fractional volume deltas accumulate to next 5% step");
+    volume.set_volume_percent(100.0);
+    take(volume);
+    for (int i = 0; i < 100; ++i) {
+        volume.adjust_volume_percent(0.84);
+    }
+    expect(near(volume.snapshot().volume_percent, 100.0), "regression: accumulation clamps at 100");
+}
+
+void test_seek_taps_holds_and_scrub() {
+    PlaybackConfig config;
+    PlayerCore core(config);
+    core.open_media("/media/clip.mp4", MediaKind::Video, false, true);
+    take(core);
+    core.observe_load_completed(core.snapshot().generation, true, 5000.0);
+    take(core);
+    core.observe_play_confirmed(core.snapshot().generation);
+
+    // Rapid taps accumulate against the target, not the lagging decoder position.
+    core.seek_tap(1);
+    core.seek_tap(1);
+    auto snap = core.snapshot();
+    expect(near(snap.seek_target, 60.0) && near(snap.position, 60.0), "rapid taps accumulate target");
+    auto cmds = take(core);
+    int seek_count = 0;
+    for (const auto& command : cmds) {
+        if (command.type == CommandType::Seek) {
+            ++seek_count;
+        }
+    }
+    expect(seek_count == 1, "rapid taps coalesce into one dispatched seek");
+    expect(near(last_command(cmds, CommandType::Seek).value, 30.0), "first rapid tap dispatches immediately");
+    core.advance(0.12);
+    cmds = take(core);
+    expect(near(last_command(cmds, CommandType::Seek).value, 60.0), "coalesced advance dispatches latest target");
+    core.observe_position(12.0);
+    snap = core.snapshot();
+    expect(near(snap.position, 60.0) && snap.seeking, "lagging decoder does not reset pending target");
+    core.observe_position(60.0);
+    snap = core.snapshot();
+    expect(near(snap.position, 60.0) && !snap.seeking, "decoder catch-up clears pending target");
+
+    // Backward taps from 120 s with a stale 120 s decoder report must accumulate to 60 s.
+    PlayerCore backward(config);
+    backward.open_media("/media/backward.mp4", MediaKind::Video, false, true);
+    take(backward);
+    backward.observe_load_completed(backward.snapshot().generation, true, 1000.0);
+    take(backward);
+    backward.observe_play_confirmed(backward.snapshot().generation);
+    backward.observe_position(120.0);
+    backward.seek_tap(-1);
+    backward.seek_tap(-1);
+    snap = backward.snapshot();
+    expect(near(snap.seek_target, 60.0), "two backward taps from 120 target 60");
+    cmds = take(backward);
+    int backward_seek_count = 0;
+    for (const auto& command : cmds) {
+        if (command.type == CommandType::Seek) {
+            ++backward_seek_count;
+        }
+    }
+    expect(backward_seek_count == 1, "rapid backward taps dispatch one coalesced seek");
+    backward.advance(0.12);
+    cmds = take(backward);
+    expect(near(last_command(cmds, CommandType::Seek).value, 60.0), "backward coalesced seek reaches 60");
+    backward.observe_position(120.0);
+    snap = backward.snapshot();
+    expect(near(snap.seek_target, 60.0) && snap.seeking, "stale 120 report does not clear backward target");
+    backward.observe_position(90.0);
+    snap = backward.snapshot();
+    expect(near(snap.seek_target, 60.0) && snap.seeking, "intermediate 90 report does not clear backward target");
+    backward.observe_position(60.0);
+    snap = backward.snapshot();
+    expect(near(snap.position, 60.0) && !snap.seeking, "backward target acknowledged at 60");
+
+    const auto tap = [&backward](int dir) {
+        backward.press_seek(dir);
+        backward.release_seek();
+    };
+    backward.advance(0.2);
+    backward.observe_position(120);
+    tap(-1);
+    cmds = take(backward);
+    expect(cmds.size() == 1 && near(cmds.front().value, 90), "one button tap sends one seek");
+    tap(-1);
+    expect(take(backward).empty(), "second button tap coalesces");
+    backward.advance(0.12);
+    cmds = take(backward);
+    expect(cmds.size() == 1 && near(cmds.front().value, 60), "latest button target sent once");
+    backward.advance(0.2);
+    expect(take(backward).empty(), "outstanding seek is not reissued periodically");
+    backward.observe_position(60);
+    tap(1);
+    take(backward);
+    tap(-1);
+    backward.observe_position(60);
+    backward.advance(0.12);
+    expect(has_command(take(backward), CommandType::Seek, 60, true), "reversal survives pre-dispatch position");
+    backward.observe_position(90);
+    expect(backward.snapshot().seeking && near(backward.snapshot().position, 60), "older forward result ignored");
+    backward.observe_position(60);
+    expect(!backward.snapshot().seeking, "reversed seek acknowledged");
+    backward.set_auto_pause_on_presence_loss(false);
+    backward.set_presence(false);
+    backward.set_loop(true);
+    backward.observe_ended(backward.snapshot().generation);
+    cmds = take(backward);
+    expect(has_command(cmds, CommandType::Play) && has_command(cmds, CommandType::Seek, 0, true),
+           "opt-out permits looping while absent");
+    backward.set_loop(false);
+    backward.observe_ended(backward.snapshot().generation);
+    backward.toggle_play_pause();
+    expect(has_command(take(backward), CommandType::Play), "opt-out permits explicit restart while absent");
+    backward.set_auto_pause_on_presence_loss(true);
+    backward.set_loop(true);
+    backward.observe_ended(backward.snapshot().generation);
+    take(backward);
+    backward.set_auto_pause_on_presence_loss(false);
+    expect(has_command(take(backward), CommandType::Play), "opting out releases a deferred restart");
+
+    // Tap via press/release before the hold delay jumps 30 seconds once.
+    core.advance(0.12);
+    core.seek_tap(-1);  // 30
+    take(core);
+    core.observe_position(30.0);
+    core.press_seek(1);
+    core.advance(0.12);
+    core.release_seek();
+    snap = core.snapshot();
+    expect(near(snap.seek_target, 60.0), "short press-release is one 30 second tap");
+    cmds = take(core);
+    expect(near(last_command(cmds, CommandType::Seek).value, 60.0), "tap emits final seek");
+    core.observe_position(60.0);
+
+    // Hold repeats at 0.4 s then every 0.5 s with growing steps.
+    core.press_seek(1);
+    core.advance(0.39);
+    expect(near(core.snapshot().seek_target, 60.0), "no repeat before 400 ms");
+    core.advance(0.02);  // 0.41 -> first step 30
+    expect(near(core.snapshot().seek_target, 90.0), "first hold step at 0.4 s is 30 s");
+    core.advance(0.5);  // 0.91 -> step 30
+    expect(near(core.snapshot().seek_target, 120.0), "second hold step at 0.9 s is 30 s");
+    core.advance(0.5);  // 1.41 -> step 60 (elapsed since first repeat = 1.0)
+    expect(near(core.snapshot().seek_target, 180.0), "third hold step at 1.4 s is 60 s");
+    core.advance(0.5);  // 1.91 -> step 60
+    expect(near(core.snapshot().seek_target, 240.0), "fourth hold step at 1.9 s is 60 s");
+    core.advance(0.5);  // 2.41 -> step 120 (elapsed 2.0)
+    expect(near(core.snapshot().seek_target, 360.0), "fifth hold step at 2.4 s is 120 s");
+    core.advance(1.5);  // 3.91 -> 2.9 (120), 3.4 (120), 3.9 (120)
+    expect(near(core.snapshot().seek_target, 720.0), "2-4 s band repeats 120 s steps");
+    core.advance(0.5);  // 4.41 -> 4.4 (elapsed 4.0) -> 300
+    expect(near(core.snapshot().seek_target, 1020.0), "4 s band steps 300 s");
+    core.release_seek();
+    snap = core.snapshot();
+    expect(near(snap.seek_target, 1020.0), "release after hold does not add duplicate tap");
+    take(core);
+
+    // Clamp at duration and start on a fresh short clip.
+    PlayerCore clamp_core(config);
+    clamp_core.open_media("/media/short.mp4", MediaKind::Video, false, true);
+    take(clamp_core);
+    clamp_core.observe_load_completed(clamp_core.snapshot().generation, true, 100.0);
+    take(clamp_core);
+    clamp_core.observe_play_confirmed(clamp_core.snapshot().generation);
+    clamp_core.seek_tap(1);
+    expect(near(clamp_core.snapshot().seek_target, 30.0), "short clip first tap is 30");
+    clamp_core.observe_position(30.0);
+    clamp_core.seek_tap(1);
+    clamp_core.seek_tap(1);
+    clamp_core.seek_tap(1);
+    expect(near(clamp_core.snapshot().seek_target, 100.0), "seek clamps at duration");
+    take(clamp_core);
+    clamp_core.observe_position(100.0);
+    clamp_core.seek_tap(-1);
+    clamp_core.seek_tap(-1);
+    clamp_core.seek_tap(-1);
+    clamp_core.seek_tap(-1);
+    expect(near(clamp_core.snapshot().seek_target, 0.0), "seek clamps at start");
+    take(clamp_core);
+
+    // Existing accelerated continuous scrub still works.
+    PlayerCore scrub_core(config);
+    scrub_core.open_media("/media/scrub.mp4", MediaKind::Video, false, true);
+    take(scrub_core);
+    scrub_core.observe_load_completed(scrub_core.snapshot().generation, true, 1000.0);
+    take(scrub_core);
+    scrub_core.observe_play_confirmed(scrub_core.snapshot().generation);
+    scrub_core.scrub_update(1, 0.016, 1.0);
+    expect(near(scrub_core.snapshot().seek_target, 30.0), "scrub initial jump is 30 s");
+    scrub_core.advance(0.016);
+    for (int i = 0; i < 40; ++i) {
+        scrub_core.scrub_update(1, 0.05, 1.0);
+        scrub_core.advance(0.05);
+    }
+    expect(scrub_core.snapshot().seek_target > 30.0, "scrub accelerates after hold delay");
+    scrub_core.scrub_update(0, 0.05, 1.0);
+    take(scrub_core);
+}
+
+void test_loop_end_error_and_images() {
+    PlayerCore core;
+    core.set_loop(false);
+    core.open_media("/media/clip.mp4", MediaKind::Video, false, true);
+    take(core);
+    const auto gen = core.snapshot().generation;
+    core.observe_load_completed(gen, true, 100.0);
+    take(core);
+    core.observe_play_confirmed(gen);
+    core.observe_ended(gen);
+    auto snap = core.snapshot();
+    expect(snap.phase == PlaybackPhase::Ended && !snap.desired_playing, "loop off ends and clears intent");
+    expect(near(snap.position, 100.0), "ended position at duration");
+    take(core);
+    core.set_presence(false);
+    core.set_presence(true);
+    auto cmds = take(core);
+    expect(!has_command(cmds, CommandType::Play), "presence changes cannot restart ended media");
+    core.toggle_play_pause();
+    cmds = take(core);
+    expect(has_command(cmds, CommandType::Seek, 0.0, true), "explicit play after end seeks to start");
+    expect(has_command(cmds, CommandType::Play), "explicit play after end requests Play");
+    core.observe_play_confirmed(core.snapshot().generation);
+
+    // Loop on restarts while present.
+    PlayerCore looped;
+    looped.set_loop(true);
+    looped.open_media("/media/loop.mp4", MediaKind::Video, true, true);
+    take(looped);
+    const auto lgen = looped.snapshot().generation;
+    looped.observe_load_completed(lgen, true, 50.0);
+    take(looped);
+    looped.observe_play_confirmed(lgen);
+    looped.observe_ended(lgen);
+    cmds = take(looped);
+    expect(has_command(cmds, CommandType::Seek, 0.0, true), "loop restarts with Seek 0");
+    expect(has_command(cmds, CommandType::Play), "loop requests Play");
+    expect(looped.snapshot().phase != PlaybackPhase::Ended, "loop does not enter Ended");
+
+    // Loop on with absence near completion delays restart until return.
+    PlayerCore delayed;
+    delayed.set_loop(true);
+    delayed.open_media("/media/loop.mp4", MediaKind::Video, true, true);
+    take(delayed);
+    const auto dgen = delayed.snapshot().generation;
+    delayed.observe_load_completed(dgen, true, 50.0);
+    take(delayed);
+    delayed.observe_play_confirmed(dgen);
+    delayed.set_presence(false);
+    take(delayed);
+    delayed.observe_ended(dgen);
+    cmds = take(delayed);
+    expect(!has_command(cmds, CommandType::Play), "loop restart waits while absent");
+    delayed.set_presence(true);
+    cmds = take(delayed);
+    expect(has_command(cmds, CommandType::Seek, 0.0, true), "delayed loop seeks on return");
+    expect(has_command(cmds, CommandType::Play), "delayed loop plays on return");
+
+    // Browser autoplay rejection.
+    PlayerCore browser;
+    browser.open_media("/media/clip.mp4", MediaKind::Video, false, true);
+    take(browser);
+    const auto bgen = browser.snapshot().generation;
+    browser.observe_load_completed(bgen, true, 10.0);
+    take(browser);
+    browser.observe_play_rejected(bgen, "NotAllowedError");
+    snap = browser.snapshot();
+    expect(snap.awaiting_play_gesture && !snap.transport_playing && snap.desired_playing,
+           "play rejection waits for gesture without clearing intent");
+    browser.request_play_from_gesture();
+    cmds = take(browser);
+    expect(has_command(cmds, CommandType::Play), "gesture retries Play");
+    browser.observe_play_confirmed(bgen);
+    expect(browser.snapshot().transport_playing, "confirmed after gesture retry");
+
+    // Load failure and retry.
+    PlayerCore failed;
+    failed.open_media("/media/bad.mp4", MediaKind::Video, false, true);
+    take(failed);
+    const auto fgen = failed.snapshot().generation;
+    failed.observe_load_completed(fgen, false, 0.0, "decode error");
+    snap = failed.snapshot();
+    expect(snap.phase == PlaybackPhase::Error && !snap.desired_playing, "load failure enters Error");
+    failed.toggle_play_pause();
+    cmds = take(failed);
+    expect(has_command(cmds, CommandType::Load), "play on Error retries Load");
+    expect(failed.snapshot().generation != fgen, "retry uses a new generation");
+    expect(failed.snapshot().phase == PlaybackPhase::Loading, "retry enters Loading");
+
+    // Stale completions are ignored.
+    failed.observe_load_completed(fgen, true, 10.0);
+    expect(failed.snapshot().phase == PlaybackPhase::Loading, "stale load completion ignored");
+
+    // Images are display-only.
+    PlayerCore image;
+    image.open_media("/media/photo.png", MediaKind::Image, true, true);
+    take(image);
+    const auto igen = image.snapshot().generation;
+    image.observe_load_completed(igen, true, 0.0);
+    snap = image.snapshot();
+    expect(snap.phase == PlaybackPhase::Image && !snap.desired_playing, "image enters Image phase");
+    image.toggle_play_pause();
+    image.seek_tap(1);
+    cmds = take(image);
+    expect(cmds.empty(), "image play/seek are no-ops");
+    image.set_volume_percent(50.0);
+    cmds = take(image);
+    expect(has_command(cmds, CommandType::SetAudio), "image still controls audio");
+}
+
+void test_volume() {
+    PlayerCore core;
+    core.open_media("/media/clip.mp4", MediaKind::Video, false, true);
+    take(core);
+    core.observe_load_completed(core.snapshot().generation, true, 10.0);
+    take(core);
+    core.set_volume_percent(53.0);
+    auto snap = core.snapshot();
+    expect(near(snap.volume_percent, 55.0), "volume quantized to 5% steps");
+    expect(near(snap.gain_db, 40.0 * std::log10(0.55), 1e-6), "gain uses 40 log10 curve");
+    core.set_volume_percent(150.0);
+    expect(near(core.snapshot().volume_percent, 100.0), "volume clamps at 100");
+    expect(near(core.snapshot().gain_db, 0.0, 1e-9), "gain caps at 0 dB");
+    core.set_volume_percent(-20.0);
+    expect(near(core.snapshot().volume_percent, 0.0), "volume clamps at 0");
+    expect(core.snapshot().gain_db <= -79.0, "0% is silence");
+    core.set_muted(true);
+    snap = core.snapshot();
+    expect(snap.muted, "mute flag set");
+    core.set_muted(false);
+    snap = core.snapshot();
+    expect(!snap.muted && snap.volume_percent > 0.0, "unmute restores last nonzero level");
+    core.set_volume_percent(50.0);
+    core.toggle_mute();
+    expect(core.snapshot().muted, "toggle_mute mutes");
+    core.toggle_mute();
+    expect(!core.snapshot().muted && near(core.snapshot().volume_percent, 50.0), "toggle_mute restores 50");
+    core.adjust_volume_percent(7.0);
+    expect(near(core.snapshot().volume_percent, 55.0), "adjust uses quantization");
+}
+
+void test_home() {
+    HomeCore home;
+    std::vector<RoomSpec> rooms = {
+        {5.6, 0.68, 4.9},
+        {4.02, 0.62, 4.28},
+        {8.68, 1.73, 9.36},
+    };
+    home.configure(rooms, 0);
+    expect(home.snapshot().current_room == 0, "home initial room");
+
+    home.request_room(1);
+    auto cmds = home.drain_commands();
+    expect(cmds.size() == 1 && cmds[0].room == 1 && cmds[0].serial == 1, "request 1 loads room 1");
+    home.request_room(2);
+    cmds = home.drain_commands();
+    expect(cmds.empty(), "second request waits while first load is in flight");
+    home.observe_room_loaded(1, 1, true);
+    cmds = home.drain_commands();
+    expect(home.snapshot().current_room == 1, "first load applies");
+    expect(cmds.size() == 1 && cmds[0].room == 2 && cmds[0].serial == 2, "latest requested room starts next");
+    home.observe_room_loaded(1, 1, true);
+    expect(home.snapshot().loading_room == 2, "stale completion ignored");
+    home.observe_room_loaded(2, 2, true);
+    expect(home.snapshot().current_room == 2, "latest room applies");
+
+    home.request_room(0);
+    cmds = home.drain_commands();
+    const auto serial = cmds[0].serial;
+    home.observe_room_loaded(serial, 0, false);
+    expect(home.snapshot().current_room == 2, "failed load keeps current room");
+    expect(!home.snapshot().pending, "failed load settles on current room");
+
+    // Screen fit mirrors the existing calibrated formula.
+    const ScreenFit idle = home.fit_screen(0, 16.0 / 9.0, 1.0, 750.0);
+    expect(near(idle.width_scale / idle.height_scale, 16.0 / 9.0), "idle aspect 16:9");
+    const double width = 750.0 * rooms[0].width / rooms[0].distance;
+    expect(near(idle.width_scale, width), "screen fit width matches calibrated room");
+    const ScreenFit square = home.fit_screen(0, 1.0, 1.0, 750.0);
+    expect(near(square.width_scale, square.height_scale), "square image is not stretched");
+    const ScreenFit sbs = home.fit_screen(0, 0.5, 1.0, 750.0);
+    expect(near(sbs.width_scale / sbs.height_scale, 0.5), "SBS per-eye aspect fit");
+    expect(near(HomeCore::sky_yaw_for_camera_yaw(0.25), 0.25 + 3.14159265358979323846), "sky yaw seam offset");
+}
+
+void test_formats() {
+    const auto sbs = detect_format("Trip.VR180.SBS.jpg", {}, 0, 0);
+    expect(sbs.projection == 1 && sbs.stereo && sbs.layout == 0, "180 SBS still");
+    const auto tb = detect_format("trip_360_over-under.OGV", {}, 0, 0);
+    expect(tb.projection == 2 && tb.stereo && tb.layout == 1, "360 top-bottom");
+    const auto eac = detect_format("Movie 360 EAC RL.mp4", {}, 0, 0);
+    expect(eac.projection == 3 && eac.stereo && eac.swap, "EAC reversed eyes");
+    expect(!detect_format("1800s/clip3600.mp4", {}, 0, 0).informative, "ignore partial numeric tokens");
+    std::vector<std::uint8_t> img(128 * 64, 128);
+    expect(!detect_format("clip_360", img, 128, 64).informative, "retry missing layout on blank opening");
+    expect(!detect_format("clip_SBS", img, 128, 64).informative, "retry missing projection on blank opening");
+    expect(detect_format("clip_360tb", img, 128, 64).complete_hints, "combined filename tokens");
+    expect(detect_format("clip_flat_HSBS", {}, 0, 0).half_resolution, "half SBS keeps encoded aspect");
+    for (int y = 1; y < 63; ++y) {
+        for (int x = 0; x < 128; ++x) img[y * 128 + x] = static_cast<std::uint8_t>((x * 37 + y * 53 + x*y) % 255);
+    }
+    expect(detect_format("clip", img, 128, 64).projection == 2, "wide equirectangular poles");
+    expect(detect_format("clip", img, 64, 128).projection == 1, "narrow equirectangular poles");
+    std::fill_n(img.begin(), 128, 0);
+    expect(detect_format("clip", img, 128, 64).projection == 0, "dark letterbox is flat");
+    expect(!detect_format("clip", img, 1920, 1080).informative, "reject invalid sample dimensions");
+    for (int y = 0; y < 64; ++y) {
+        for (int x = 0; x < 64; ++x) img[y * 128 + x + 64] = img[y * 128 + x];
+    }
+    const auto pair = detect_format("clip", img, 128, 64);
+    expect(pair.stereo && pair.layout == 0, "matching horizontal eye regions");
+    const auto stacked = detect_format("clip", img, 64, 128);
+    expect(!stacked.stereo, "do not confuse different regions for stacked eyes");
+    for (int i = 0; i < 4096; ++i) img[i] = img[i + 4096] = static_cast<std::uint8_t>((i * 41 + i / 5) % 251);
+    const auto wide_tb = detect_format("clip_360", img, 128, 64);
+    expect(wide_tb.stereo && wide_tb.layout == 1, "stacked views in wide frames");
+}
+
+void test_media_input_settings() {
+    const MediaCapabilities caps = capabilities_for_preset("desktop_ffmpeg");
+    std::vector<MediaEntry> entries = {
+        {"ep10.mp4", "/m/ep10.mp4", false, false},
+        {"ep2.MP4", "/m/ep2.MP4", false, false},
+        {"notes.txt", "/m/notes.txt", false, false},
+        {"Zeta", "/m/Zeta", true, false},
+        {"album", "/m/album", true, false},
+        {"folder.mp4", "/m/folder.mp4", true, false},
+        {".hidden.mp4", "/m/.hidden.mp4", false, true},
+        {"photo.JPG", "/m/photo.JPG", false, false},
+        {"clip.insv", "/m/clip.insv", false, false},
+    };
+    const auto filtered = filter_entries(entries, caps);
+    expect(filtered.size() == 6, "filter keeps dirs and media, excludes txt/raw/hidden");
+    expect(filtered[0].is_dir && filtered[1].is_dir && filtered[2].is_dir, "directories sort first");
+    expect(filtered[0].name == "album" && filtered[1].name == "folder.mp4" &&
+               filtered[2].name == "Zeta",
+           "directories natural order");
+    expect(filtered[3].name == "ep2.MP4" && filtered[4].name == "ep10.mp4", "natural numeric file order");
+    expect(filtered[5].name == "photo.JPG", "uppercase image extension accepted");
+
+    const auto playlist = build_playlist(entries, caps);
+    expect(playlist.size() == 3, "playlist contains only media files");
+    expect(playlist[0] == "/m/ep2.MP4" && playlist[1] == "/m/ep10.mp4", "playlist natural order");
+    expect(playlist_index_of(playlist, "/m/photo.JPG") == 2, "playlist index lookup");
+    expect(playlist_index_of(playlist, "/m/missing.mp4") == -1, "missing playlist lookup");
+
+    const auto recents = validate_recents({"/m/a.mp4", "/m/missing.mp4", "/m/b.mp4", "/m/a.mp4"},
+                                          {"/m/a.mp4", "/m/b.mp4"});
+    expect(recents.size() == 2 && recents[0] == "/m/a.mp4", "recents validate and dedupe");
+    const auto added = add_recent({"/m/a.mp4", "/m/b.mp4"}, "/m/c.mp4", 2);
+    expect(added.size() == 2 && added[0] == "/m/c.mp4" && added[1] == "/m/a.mp4", "add_recent newest first, bounded");
+
+    InputCapabilities vr_none;
+    vr_none.in_vr = true;
+    expect(choose_input_profile(vr_none) == InputProfile::Gaze, "VR with no input falls back to gaze");
+    InputCapabilities vr_controller = vr_none;
+    vr_controller.controllers = true;
+    vr_controller.hands = true;
+    expect(choose_input_profile(vr_controller) == InputProfile::Controller, "controllers preferred");
+    InputCapabilities vr_hands = vr_none;
+    vr_hands.hands = true;
+    expect(choose_input_profile(vr_hands) == InputProfile::Hands, "hands preferred over gaze");
+    InputCapabilities flat_touch;
+    flat_touch.touch = true;
+    expect(choose_input_profile(flat_touch) == InputProfile::Touch, "touch in flat mode");
+    InputCapabilities flat_kb;
+    flat_kb.keyboard = true;
+    expect(choose_input_profile(flat_kb) == InputProfile::KeyboardMouse, "keyboard profile");
+
+    PlayerSettings settings;
+    settings.volume_percent = 55.0;
+    settings.muted = true;
+    settings.loop = false;
+    settings.auto_pause_on_presence_loss = false;
+    settings.last_folder = "C:\\Users\\dan\\Videos";
+    settings.recents = {"/m/a.mp4", "C:\\clip \"quoted\"\\b.mp4"};
+    const std::string encoded = serialize_settings(settings);
+    bool ok = false;
+    const PlayerSettings decoded = parse_settings(encoded, &ok);
+    expect(ok, "settings parse ok");
+    expect(near(decoded.volume_percent, 55.0) && decoded.muted && !decoded.loop &&
+               !decoded.auto_pause_on_presence_loss,
+           "settings scalar roundtrip");
+    expect(decoded.last_folder == settings.last_folder, "settings last_folder roundtrip");
+    expect(decoded.recents == settings.recents, "settings recents roundtrip");
+    const PlayerSettings defaults = parse_settings("", &ok);
+    expect(!ok && defaults.version == 1 && near(defaults.volume_percent, 100.0), "invalid settings fall back to defaults");
+    const PlayerSettings clamped = parse_settings("{\"volume_percent\": 250, \"loop\": false}", &ok);
+    expect(ok && near(clamped.volume_percent, 100.0) && !clamped.loop, "settings clamp values");
+}
+
+}  // namespace
+
+int main() {
+    test_playback_basic_and_presence();
+    test_paused_refresh_and_seek();
+    test_regressions();
+    test_seek_taps_holds_and_scrub();
+    test_loop_end_error_and_images();
+    test_volume();
+    test_home();
+    test_formats();
+    test_media_input_settings();
+    std::cout << (g_checks - g_failures) << "/" << g_checks << " core checks passed\n";
+    if (g_failures != 0) {
+        std::cerr << g_failures << " core check(s) failed\n";
+    }
+    return g_failures == 0 ? 0 : 1;
+}

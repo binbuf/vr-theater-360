@@ -1,6 +1,8 @@
 # Player controls and playback
 
-Accepted design, pending implementation. The current player already has fixed seats, a landing bar, projection controls and accelerated keyboard and controller scrubbing. Its menu samples the controller pose on open and stays in place. The existing on-screen skip buttons jump ten seconds, and paused seeking temporarily unpauses the player. The behavior below is the target for the replacement.
+Accepted design; M1 native implementation in progress. The original player already had fixed seats, a landing bar, projection controls and accelerated keyboard and controller scrubbing. Its menu sampled the controller pose on open and stayed in place; the existing on-screen skip buttons jumped ten seconds and paused seeking temporarily unpaused the player. The behavior below is the target for the replacement.
+
+**Implementation status (2026-12-28):** The native PCVR/flat foundation now runs on the shared C++20 core through `src/gdextension/` and the platform-neutral `scripts/core/` adapters: playback intent and pause reasons, ±30 s tap/hold seeking with direction-aware coalesced acknowledgement, accelerated scrub, silent native paused-frame refresh with pending-preview confirmation, 0–100% volume (fractional joystick accumulation) and mute, auto-pause opt-out, transactional media replacement, corrected MPO stereo decoding, Home seat selection, calibrated fit, filesystem media browser, recents/settings serialization, OpenXR presence auto-pause, and the rebuilt 1280 × 800 menu. The same adapters load the WASM core bridge on Web; scripts parse without the native extension and the Web export packages the bridge assets, while browser MP4/WebM and WebXR remain deferred. Still pending from this design: gaze-only runtime flow, runtime input-device detection, full pointer adapter replacement, hardware validation on Steam Frame/Quest/Pico, and all WebXR browser-video work. See [ADR-0002 implementation status](adr/0002-shared-player-core.md#implementation-status).
 
 The [shared player core](adr/0002-shared-player-core.md) owns state and rules. Godot controls display snapshots and submit commands. The same commands serve desktop, phone and headset input.
 
@@ -18,7 +20,11 @@ Use the existing screen width, height above the viewer and viewing distance for 
 | Recenter View | In 180°, 360° or 360° EAC, orient the immersive surface to the viewer without changing rooms. |
 | Recenter Menu | Bring the panel back in front of the viewer independently of the room and media. |
 
-Offer Flat, 180°, 360° and 360° EAC projection with Mono, SBS or TB layout. Allow eye swap only for stereo. Preserve the separate two-image MPO material. Show zoom and reset only in Flat. A manual selection stops detection for that item. Auto reruns detection without reloading it. Retain manual settings and explain low confidence when detection fails. Show one actual layout in the header, such as **Auto · 360° · SBS**.
+Flat, equirectangular 180°, equirectangular 360° and 360° equi-angular cubemap (EAC) all support Mono, SBS and TB. Changing projection preserves stereo packing and eye order. Stereo uses Godot’s view index. Swap exchanges the two eyes, including separate MPO images. Flat media uses the calibrated screen and supports zoom. Half-width SBS and half-height TB filename hints preserve the encoded display aspect.
+
+On entering any immersive projection, fade only the room panorama to black over 250 ms. Use solid black behind the media when the fade completes, including outside the front hemisphere of 180° content. Leave unshaded media, the menu and HUD undimmed. An immersive-to-immersive switch or a seat change must keep the room dark. On Flat, restore the selected panorama and fade to its original brightness. A reversal starts at the current brightness and cancels any pending background switch.
+
+The shared C++ detector reads filename tokens and fills in missing information from a luminance sample with a maximum dimension of 384 pixels. It checks eye similarity, poles, letterboxing and seam continuity. EAC requires a hint or manual selection. The EAC mesh uses a three-by-two atlas per eye with left, front and right on top and bottom, back and up below. Stereo also accepts rotated SBS atlases in a 4:3 transport. This does not cover raw fisheye or arbitrary cubemap face orders. Manual selection cancels pending samples for that item. Auto reruns detection without reloading. A confidence explanation for ambiguous formats remains planned.
 
 ## Menu and input
 

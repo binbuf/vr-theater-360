@@ -131,6 +131,33 @@ jobs:
             echo "GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
           fi
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Prepare native player core
+        run: |
+          python -m pip install scons
+          python tools/fetch_godot_cpp.py
+          cmake -S . -B build/core
+          cmake --build build/core --config Debug
+          ctest --test-dir build/core -C Debug --output-on-failure
+
+      - name: Install Android NDK
+        if: matrix.platform == 'android'
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.1.13356709"'
+
+      - name: Build editor extension
+        run: python tools/build_gdextension.py
+
+      - name: Build desktop release extension
+        if: matrix.platform == 'windows' || matrix.platform == 'linux' || matrix.platform == 'macos'
+        run: python tools/build_gdextension.py --target release
+
+      - name: Build Android release extension
+        if: matrix.platform == 'android'
+        run: python tools/build_gdextension.py --platform android --target release
+
       - name: Build Windows
         if: matrix.platform == 'windows'
         shell: pwsh
@@ -153,6 +180,12 @@ jobs:
         run: |
           chmod +x build.sh
           ./build.sh --platform android --clean --release
+
+      - name: Install Emscripten for the shared Web core
+        if: matrix.platform == 'web'
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: '4.0.20'
 
       - name: Build Web
         if: matrix.platform == 'web'

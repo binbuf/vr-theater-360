@@ -1,0 +1,29 @@
+import os
+import sys
+
+godot_cpp_path = os.environ.get("GODOT_CPP_PATH", "thirdparty/godot-cpp")
+# Keep project flags local to the extension. godot-cpp builds its own library.
+env = SConscript(os.path.join(godot_cpp_path, "SConstruct")).Clone()
+
+env.Append(CPPPATH=["#", "#../core"])
+# godot-cpp defaults its environment to C++17. Replace that standard flag so
+# the shared core compiles as C++20 without a "overriding /std" warning.
+existing = [
+    flag for flag in env.get("CXXFLAGS", [])
+    if not str(flag).lower().startswith("/std:") and not str(flag).startswith("-std=")
+]
+env.Replace(CXXFLAGS=existing)
+if env.get("is_msvc", False) or os.path.basename(str(env.get("CC", ""))).lower() in ("cl", "cl.exe"):
+    for key in ["CCFLAGS", "CXXFLAGS"]:
+        env[key] = [flag for flag in env.get(key, []) if str(flag).lower() not in {"/w", "/w0", "/w1", "/w2", "/w3", "/w4"}]
+    # Treat the pinned SDK headers as external to our /W4 project code.
+    env.Append(CXXFLAGS=["/external:I" + os.path.abspath(godot_cpp_path), "/external:W1"])
+    env.Append(CXXFLAGS=["/std:c++20", "/EHsc", "/W4"])
+else:
+    env.Append(CXXFLAGS=["-std=c++20", "-Wall", "-Wextra"])
+
+env.Replace(SHLIBPREFIX="lib" if env["platform"] == "android" else "")
+sources = Glob("*.cpp") + Glob("../core/*.cpp")
+target = "../../addons/vrplayer_core/bin/vrplayer_core{}{}".format(env["suffix"], env["SHLIBSUFFIX"])
+library = env.SharedLibrary(target=target, source=sources)
+Default(library)

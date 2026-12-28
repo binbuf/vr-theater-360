@@ -41,6 +41,7 @@ albedo_texture = SubResource("ViewportTexture_fvnvm")
 [sub_resource type="QuadMesh" id="QuadMesh_1ioal"]
 resource_local_to_scene = true
 material = SubResource("StandardMaterial3D_beyxi")
+size = Vector2(1.6, 1)
 
 [node name="root" type="Node3D" unique_id=1425922628]
 script = ExtResource("1_1csjd")
@@ -76,7 +77,7 @@ mesh = SubResource("CylinderMesh_fgjdi")
 skeleton = NodePath("../..")
 
 [node name="MenuView" parent="." unique_id=126432538 instance=ExtResource("2_oj2tx")]
-transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -1)
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.16, -1.8)
 mesh = SubResource("QuadMesh_1ioal")
 
 [node name="Menu" parent="MenuView/SubViewport" parent_id_path=PackedInt32Array(126432538, 939625382) index="0" unique_id=1027049098 node_paths=PackedStringArray("video_node") instance=ExtResource("3_p7lxn")]

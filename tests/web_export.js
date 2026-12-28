@@ -1,0 +1,90 @@
+// Test the exported Godot site over HTTP, including its actual canvas hit targets.
+const {chromium} = require('playwright-core');
+const fs = require('node:fs');
+const {PNG} = require('pngjs');
+const path = require('node:path');
+const http = require('node:http');
+const dir = path.resolve(process.argv[2] || 'build/web/release');
+const server = http.createServer((req,res) => {
+  const file = path.basename(new URL(req.url, 'http://localhost').pathname);
+  if (!fs.existsSync(path.join(dir,file)) || !file) return res.writeHead(404).end();
+  const mime = {'.html':'text/html','.js':'text/javascript','.wasm':'application/wasm','.png':'image/png'};
+  res.setHeader('Content-Type',mime[path.extname(file)] || 'application/octet-stream');
+  fs.createReadStream(path.join(dir,file)).pipe(res);
+});
+(async () => {
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const browser = await chromium.launch({channel:'chrome',headless:true,args:['--enable-unsafe-swiftshader']});
+  const page = await browser.newPage({viewport:{width:1280,height:720}});
+  const errors = [];
+  const screenshots = 'build/browser-tests';
+  fs.mkdirSync(screenshots,{recursive:true});
+  page.on('console', msg => {
+    if (msg.type()==='error' || /SCRIPT ERROR|WARNING:|ERROR:/.test(msg.text())) errors.push(msg.text());
+  });
+  page.on('pageerror',e=>errors.push(e.message));
+  page.on('request',request=>{
+    if (/^https?:/.test(request.url()) && (new URL(request.url()).hostname!=='127.0.0.1' || request.method()!=='GET'))
+      errors.push('Unexpected network request: '+request.url());
+  });
+  const shot = name => page.screenshot({path:path.join(screenshots,name+'.png')});
+  const wait = ms => page.waitForTimeout(ms);
+  const click = async(x,y)=>{await page.mouse.move(x,y);await wait(280);await page.mouse.down();await wait(320);await page.mouse.up();await wait(550)};
+  try {
+    await page.goto('http://127.0.0.1:'+server.address().port+'/player/index.html');
+    await page.waitForFunction(()=>window.VRPlayerBridge?.ready,null,{timeout:18000});
+    await wait(2200);
+    await shot("landing");
+    await click(780,665); // Open media
+    await shot("menu");
+    // Observe real Godot backend feedback without substituting a decoder.
+    await page.evaluate(() => {
+      const api = window.VRPlayerBridge;
+      const call = api.coreCall;
+      api.coreCall = (id, name, args) => {
+        const result = call(id,name,args);
+        if (['observe_load_completed','observe_play_confirmed','observe_position'].includes(name)) {
+          window.observed = JSON.parse(api.coreSnapshot(id));
+        }
+        return result;
+      };
+    });
+    for(const kind of [2,1]) {
+      const picker = page.waitForEvent('filechooser',{timeout:5000});
+      await click(495,371); // Add file in the Files tab
+      const input=await picker;
+
+      await input.setFiles(kind===2 ? path.resolve('icon.png') : {name:'test.ogv',mimeType:'video/ogg',buffer:Buffer.from(fs.readFileSync('tests/fixtures/test_clip.ogv.b64','ascii'),'base64')});
+      await wait(1400);
+      await shot("opened"+kind);
+
+      await page.waitForFunction(k=>window.observed?.kind===k && window.observed.loaded && (k===2 || (window.observed.transport_playing && window.observed.position>0)),kind,{timeout:5500});
+      console.log(kind===2 ? "Local image opened" : "Local Theora video playing");
+      await page.keyboard.press('Escape');
+      await wait(900);
+      await shot("after"+kind);
+    }
+    const pattern = new PNG({width:384, height:192});
+    for (let y=0; y<pattern.height; ++y) {
+      for (let x=0; x<pattern.width; ++x) {
+        pattern.data.writeUInt32BE(x < 192 ? 0xff0000ff : 0x0000ffff, (y*384+x)*4);
+      }
+    }
+    const picker = page.waitForEvent('filechooser', {timeout:5000});
+    await click(495,371);
+    await (await picker).setFiles({name:'sample_VR180_SBS.png',mimeType:'image/png',buffer:PNG.sync.write(pattern)});
+    await wait(1500);
+    const preview = PNG.sync.read(await shot('vr180'));
+    for (const x of [90,640,1180]) {
+      const p = (360*preview.width+x)*4;
+      if (preview.data[p]<240 || preview.data[p+2]>15) throw Error('Wrong VR180 eye or projection at x='+x);
+    }
+    console.log('VR180 SBS left eye fills the view');
+    await page.reload();
+    await page.waitForFunction(()=>window.VRPlayerBridge?.ready);
+    await wait(1600);
+    await click(780,665);
+    await shot('reloaded');
+  } finally { await browser.close();server.close(); }
+  if(errors.length)throw Error(errors[0]);
+})().catch(e=>{console.error(e.message);process.exit(1);});

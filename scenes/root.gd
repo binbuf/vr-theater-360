@@ -3,30 +3,31 @@ extends Node3D
 ## helper class to make vr inputs easier to use
 class Switch:
 	enum {IDLE, PRESSED, RELEASED}
-	var event
+	var event: int = IDLE
 	var state: bool = false
-	func update(b: bool):
-		if state && !b:
+	func update(b: bool) -> void:
+		if state and not b:
 			event = RELEASED
-		elif !state && b:
+		elif not state and b:
 			event = PRESSED
 		else:
 			event = IDLE
 		state = b
+
 # to emulate mouse wheel with joystick
 class ScrollSwitch:
 	enum {IDLE, PRESSED}
-	var event
-	var time_to_trigger : float = 0.1
+	var event: int = IDLE
+	var time_to_trigger: float = 0.1
 	var state: bool = false
-	func update(b: bool, t = 0.0):
+	func update(b: bool, t: float = 0.0) -> void:
 		event = IDLE
-		if !state && b:
+		if not state and b:
 			event = PRESSED
 			time_to_trigger = 0.1
-		elif state && b:
+		elif state and b:
 			time_to_trigger -= t
-			if time_to_trigger <= 0:
+			if time_to_trigger <= 0.0:
 				event = PRESSED
 				time_to_trigger = 0.1
 		state = b
@@ -35,48 +36,47 @@ const Home = preload("res://scenes/home.gd")
 const Landing = preload("res://scenes/landing.gd")
 
 ## nodes
-@onready var menu_pointer = $FlatView/RayCast3D
-@onready var menu_view = $MenuView
-# @onready var keyboard_view = $Keyboard
+@onready var menu_pointer: RayCast3D = $FlatView/RayCast3D
+@onready var menu_view: MenuView = $MenuView
 @onready var video_node: VideoNode = $VideoNode
 @onready var home: Home = $WorldEnvironment
 @onready var landing: Landing = $Landing
 
 ## other vars
+var _use_vr: bool = false
+var vr_stuff: Node3D = null
+var menu_hand: XRController3D = null
+var flatscreen_fps_mode_enabled: bool = false
+var _menu_transform_base: Transform3D
+var _menu: Control = null
+var _xr_interface: Object = null
 
-var _use_vr = false
-var vr_stuff = null
+var vr_menu_trigger := Switch.new()
+var vr_left_trigger := Switch.new()
+var vr_right_trigger := Switch.new()
+var vr_left_grip := Switch.new()
+var vr_right_grip := Switch.new()
+var vr_scroll_up := ScrollSwitch.new()
+var vr_scroll_down := ScrollSwitch.new()
 
-var menu_hand
-# flat screen controls
-var flatscreen_fps_mode_enabled = false
-var _menu_transform_base = null
-
-
-var vr_menu_trigger = Switch.new()
-var vr_left_trigger = Switch.new()
-var vr_right_trigger = Switch.new()
-var vr_scroll_up = ScrollSwitch.new()
-var vr_scroll_down = ScrollSwitch.new()
-
-# horizontal VR input (joystick or trackpad/dpad) below this magnitude is ignored
 const SCRUB_AXIS_DEADZONE := 0.5
+const GRIP_THRESHOLD := 0.6
+const JOYSTICK_VOLUME_RATE := 60.0
 
-@onready var volume_indicator = $VolumeIndicator3D
+@onready var volume_indicator: Label3D = $VolumeIndicator3D
 
 
-
-func show_menu():
+func show_menu() -> void:
 	landing.hide()
-	# show in front of controller or, failing that, camera
-	var t
-	if vr_stuff && menu_pointer in vr_stuff.left_hand.get_children():
-		t = vr_stuff.left_hand.global_transform
-	elif vr_stuff && menu_pointer in vr_stuff.right_hand.get_children():
-		t = vr_stuff.right_hand.global_transform
-	else:
-		t = get_viewport().get_camera_3d().transform
-	menu_view.transform = t * _menu_transform_base
+	var camera := get_viewport().get_camera_3d()
+	if camera == null:
+		return
+	# Head-relative spawn: 1.8 m ahead on the horizontal look direction and
+	# about 5 degrees below eye level. Pitch/roll from looking around do not
+	# tilt the panel. It stays world-locked until recentered or reopened.
+	var yaw := camera.global_rotation.y
+	var yaw_transform := Transform3D(Basis(Vector3.UP, yaw), camera.global_position)
+	menu_view.transform = yaw_transform * _menu_transform_base
 	menu_view.show()
 	menu_view.process_mode = Node.PROCESS_MODE_ALWAYS
 	menu_view.viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
@@ -84,22 +84,23 @@ func show_menu():
 	flatscreen_fps_mode_enabled = false
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 
+
 func hide_menu() -> void:
 	menu_view.hide()
 	menu_view.process_mode = Node.PROCESS_MODE_DISABLED
 	menu_view.viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	menu_pointer.visible = false
-	landing.visible = not _use_vr and not video_node.current_file and not flatscreen_fps_mode_enabled
+	landing.visible = not _use_vr and video_node.current_file.is_empty() and not flatscreen_fps_mode_enabled
 
 
 func _open_media() -> void:
 	show_menu()
-	menu_view.get_node("SubViewport/Menu")._on_LoadButton_pressed()
+	if _menu != null:
+		_menu.call("open_files_tab")
 
 
 func _change_room(index: int) -> void:
 	home.select_room(index)
-	hide_menu()
 
 
 func _media_loaded() -> void:
@@ -110,226 +111,283 @@ func _media_loaded() -> void:
 
 func is_menu_open() -> bool:
 	return menu_view.visible
-func toggle_menu():
+
+
+func toggle_menu() -> void:
 	if is_menu_open():
 		hide_menu()
 	else:
 		show_menu()
 
 
-# Called when the node enters the scene tree for the first time.
-func _ready():
+func _ready() -> void:
 	process_mode = PROCESS_MODE_ALWAYS
-	# debug
+	InputActions.ensure_actions()
+
+	# Web has no native GDExtension. Wait for the self-hosted WASM core bridge
+	# before binding presentation state; native builds are ready immediately.
+	if OS.has_feature("web"):
+		var deadline := Time.get_ticks_msec() + 10000
+		while not CoreBridge.is_ready() and Time.get_ticks_msec() < deadline:
+			await get_tree().process_frame
+		if not CoreBridge.is_ready():
+			push_warning("Web core bridge unavailable: %s" % CoreBridge.web_error())
 
 	# VR stuff
 	print("XR interfaces: ", XRServer.get_interfaces())
-	var interface = XRServer.find_interface("OpenXR")
-	if interface and interface.is_initialized(): ## DEBUG TODO
+	var interface: Object = XRServer.find_interface("OpenXR")
+	if interface != null and interface.call("is_initialized"):
 		print("OpenXR found")
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 		get_viewport().use_xr = true
 
 		menu_pointer.visible = true
 		menu_view.pointer = menu_pointer
-		# keyboard_view.pointer = menu_pointer
 		$FlatView.remove_child(menu_pointer)
 		remove_child($FlatView)
 		vr_stuff = load("res://scenes/vr_stuff.tscn").instantiate()
 		add_child(vr_stuff)
 		_use_vr = true
 		print("vr initialized")
-
-
 		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 
-		# pointer switching
-		menu_hand = vr_stuff.right_hand
-		menu_hand.add_child(menu_pointer)
-
-		vr_stuff.left_hand.button_pressed.connect(_on_left_btn_pressed)
-		vr_stuff.right_hand.button_pressed.connect(_on_right_btn_pressed)
+		menu_hand = vr_stuff.get_node("XROrigin3D/RightHand") as XRController3D
+		if menu_hand != null:
+			menu_hand.add_child(menu_pointer)
+		var left_hand := vr_stuff.get_node("XROrigin3D/LeftHand") as XRController3D
+		if left_hand != null:
+			left_hand.button_pressed.connect(_on_left_btn_pressed)
+		if menu_hand != null:
+			menu_hand.button_pressed.connect(_on_right_btn_pressed)
+		_xr_interface = interface
+		_setup_presence(interface)
 	else:
 		print("no OpenXR found: proceeding with flatscreen mode")
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED)
 
 	_menu_transform_base = menu_view.transform
+	_menu = menu_view.get_node("SubViewport/Menu") as Control
+	video_node.home_core = home.core
+	if _menu != null:
+		_menu.call("bind", video_node, home)
+		_menu.connect("close_requested", hide_menu)
+		_menu.connect("recenter_menu_requested", show_menu)
+		_menu.connect("recenter_home_requested", home.recenter)
+		_menu.connect("seat_selected", _change_room)
+		_menu.connect("exit_requested", func() -> void: get_tree().quit())
 	landing.seat_selected.connect(_change_room)
 	landing.open_requested.connect(_open_media)
 	landing.controls_requested.connect(show_menu)
 	video_node.media_loaded.connect(_media_loaded)
 	video_node.screen_recenter_requested.connect(home.recenter)
+	video_node.immersive_changed.connect(home.set_immersive)
 	home.room_changed.connect(landing.select_room)
-	var seats := menu_view.get_node("SubViewport/Menu/VBoxContainer/Seats") as HBoxContainer
-	for i in seats.get_child_count():
-		var button := seats.get_child(i) as Button
-		button.pressed.connect(_change_room.bind(i))
 	home.select_room(0)
 	hide_menu()
 	print("root ready")
 
-func _on_left_btn_pressed(btn):
-	on_vr_button_pressed(vr_stuff.left_hand, btn)
-func _on_right_btn_pressed(btn):
-	on_vr_button_pressed(vr_stuff.right_hand, btn)
 
-func on_vr_button_pressed(hand, button):
-	# B/Y, the controller's menu/start button and the system select button
-	# all toggle the menu.
-	if button in ["by_button", "menu_button", "select_button"]:
-		switch_hand(hand)
-		toggle_menu()
-
-	if button == "ax_button":
-		if is_menu_open():
-			# TODO: register down&up press separately
-			menu_view.press(true)
-			menu_view.press(false)
-		else:
-			video_node.toggle_pause()
-
-func show_menu_pointer(active = true):
-	print("show menu pointer: ", active)
-	if !vr_stuff:
+func _setup_presence(interface: Object) -> void:
+	if not interface.has_method("is_user_presence_supported"):
 		return
-	if active && !menu_pointer in menu_hand.get_children():
+	if not bool(interface.call("is_user_presence_supported")):
+		return
+	if interface.has_signal("user_presence_changed"):
+		interface.connect("user_presence_changed", _on_user_presence_changed)
+	if interface.has_method("is_user_present"):
+		video_node.set_presence(bool(interface.call("is_user_present")))
+
+
+func _on_user_presence_changed(present: bool) -> void:
+	video_node.set_presence(present)
+
+
+func _on_left_btn_pressed(btn: String) -> void:
+	on_vr_button_pressed(vr_stuff.get_node("XROrigin3D/LeftHand"), btn)
+
+
+func _on_right_btn_pressed(btn: String) -> void:
+	on_vr_button_pressed(vr_stuff.get_node("XROrigin3D/RightHand"), btn)
+
+
+func on_vr_button_pressed(_hand: Node, button: String) -> void:
+	if button == "by_button":
+		_perform_action("menu_back")
+		return
+	if button in ["menu_button", "select_button"]:
+		_perform_action("menu_toggle")
+		return
+	if button == "ax_button":
+		_perform_action("play_pause")
+
+
+func _perform_action(action_name: String) -> void:
+	match action_name:
+		"menu_back":
+			if is_menu_open() and _menu != null:
+				_menu.call("back")
+			else:
+				show_menu()
+		"menu_toggle":
+			if is_menu_open():
+				hide_menu()
+			else:
+				show_menu()
+		"play_pause":
+			if not is_menu_open():
+				video_node.toggle_pause()
+
+
+func show_menu_pointer(active: bool = true) -> void:
+	if vr_stuff == null or menu_hand == null:
+		return
+	if active and not menu_pointer.get_parent() == menu_hand:
+		if menu_pointer.get_parent() != null:
+			menu_pointer.get_parent().remove_child(menu_pointer)
 		menu_hand.add_child(menu_pointer)
-	elif !active && menu_pointer in menu_hand.get_children():
+	elif not active and menu_pointer.get_parent() == menu_hand:
 		menu_hand.remove_child(menu_pointer)
 
-func switch_hand(new_hand):
-	if menu_hand != new_hand && menu_pointer.is_inside_tree():
-		menu_hand.remove_child(menu_pointer)
+
+func switch_hand(new_hand: XRController3D) -> void:
+	if new_hand == null:
+		return
+	if menu_hand != new_hand and menu_pointer.is_inside_tree():
+		if menu_pointer.get_parent() != null:
+			menu_pointer.get_parent().remove_child(menu_pointer)
 		new_hand.add_child(menu_pointer)
 	menu_hand = new_hand
 
-## Signed horizontal scrub input in [-1, 1]: keyboard left/right or VR joystick/dpad.
+
 func _get_scrub_axis() -> float:
 	var axis := 0.0
-	if vr_stuff:
-		# either hand, primary joystick or secondary trackpad/dpad
-		for hand in [vr_stuff.left_hand, vr_stuff.right_hand]:
+	if vr_stuff != null:
+		for hand in [vr_stuff.get_node("XROrigin3D/LeftHand"), vr_stuff.get_node("XROrigin3D/RightHand")]:
 			for action in ["primary", "secondary"]:
 				var v: Vector2 = hand.get_vector2(action)
-				if abs(v.x) > SCRUB_AXIS_DEADZONE and abs(v.x) > abs(axis):
+				if absf(v.x) > SCRUB_AXIS_DEADZONE and absf(v.x) > absf(axis):
 					axis = v.x
-	if Input.is_key_pressed(KEY_LEFT) and not Input.is_key_pressed(KEY_RIGHT):
+	var backward := Input.is_action_pressed("seek_backward")
+	var forward := Input.is_action_pressed("seek_forward")
+	if backward and not forward:
 		axis = -1.0
-	elif Input.is_key_pressed(KEY_RIGHT) and not Input.is_key_pressed(KEY_LEFT):
+	elif forward and not backward:
 		axis = 1.0
 	return axis
 
 
-## True while one of the menu's own dialogs (file picker, exit confirmation) is open.
 func _is_menu_dialog_open() -> bool:
-	if not is_menu_open():
+	if not is_menu_open() or _menu == null:
 		return false
-	var menu = menu_view.get_node_or_null("SubViewport/Menu")
-	if not menu:
-		return false
-	for dialog_name in ["FileDialog", "ExitDialog"]:
-		var dialog = menu.get_node_or_null(dialog_name)
-		if dialog and dialog.visible:
-			return true
+	if _menu.has_method("is_dialog_open"):
+		return bool(_menu.call("is_dialog_open"))
 	return false
 
 
-func _process(delta):
-	# scrub video position with keyboard left/right or VR joystick/dpad
-	# (only while the menu is closed)
+func _process(delta: float) -> void:
 	var scrub_axis := 0.0
 	if not is_menu_open():
 		scrub_axis = _get_scrub_axis()
 	var scrub_dir := 0
 	if scrub_axis != 0.0:
 		scrub_dir = 1 if scrub_axis > 0.0 else -1
-	video_node.set_scrub(scrub_dir, delta, abs(scrub_axis))
+	video_node.set_scrub(scrub_dir, delta, absf(scrub_axis))
 
-	if vr_stuff:
-		var ts = 0.1
-		var left_joystick = vr_stuff.left_hand.get_vector2("primary")
-		var right_joystick = vr_stuff.right_hand.get_vector2("primary")
+	if vr_stuff != null:
+		var ts := 0.1
+		var left_hand := vr_stuff.get_node("XROrigin3D/LeftHand") as XRController3D
+		var right_hand := vr_stuff.get_node("XROrigin3D/RightHand") as XRController3D
+		var left_joystick: Vector2 = left_hand.get_vector2("primary")
+		var right_joystick: Vector2 = right_hand.get_vector2("primary")
 
-		vr_left_trigger.update(vr_stuff.left_hand.get_float("trigger") > ts)
-		vr_right_trigger.update(vr_stuff.right_hand.get_float("trigger") > ts)
-		vr_menu_trigger.update(menu_hand.get_float("trigger") > ts)
-		vr_scroll_up.update(left_joystick.y > 0.5 || right_joystick.y > 0.5, delta)
-		vr_scroll_down.update(left_joystick.y < -0.5 || right_joystick.y < -0.5, delta)
+		vr_left_trigger.update(left_hand.get_float("trigger") > ts)
+		vr_right_trigger.update(right_hand.get_float("trigger") > ts)
+		vr_left_grip.update(left_hand.get_float("grip") > GRIP_THRESHOLD)
+		vr_right_grip.update(right_hand.get_float("grip") > GRIP_THRESHOLD)
+		if menu_hand != null:
+			vr_menu_trigger.update(menu_hand.get_float("trigger") > ts)
+		vr_scroll_up.update(left_joystick.y > 0.5 or right_joystick.y > 0.5, delta)
+		vr_scroll_down.update(left_joystick.y < -0.5 or right_joystick.y < -0.5, delta)
 
-		# in-menu stuff:
 		if is_menu_open():
 			if vr_menu_trigger.event != Switch.IDLE:
 				menu_view.press(vr_menu_trigger.state)
-				#keyboard_view.press(vr_menu_trigger.state)
+				_pulse(menu_hand, 0.35 if vr_menu_trigger.state else 0.15)
 			if vr_scroll_down.event == ScrollSwitch.PRESSED:
 				menu_view.scroll_down()
 			if vr_scroll_up.event == ScrollSwitch.PRESSED:
 				menu_view.scroll_up()
-
-			# maybe switch menu hand
-			if vr_left_trigger.event == Switch.PRESSED:
-				switch_hand(vr_stuff.left_hand)
-			if vr_right_trigger.event == Switch.PRESSED:
-				switch_hand(vr_stuff.right_hand)
+			# Grip on the other controller switches pointer hands without moving
+			# the world-locked menu. Trigger no longer switches hands.
+			if vr_left_grip.event == Switch.PRESSED:
+				switch_hand(left_hand)
+				_pulse(left_hand, 0.5)
+			if vr_right_grip.event == Switch.PRESSED:
+				switch_hand(right_hand)
+				_pulse(right_hand, 0.5)
 		else:
-			# navigation (left/right scrubbing is handled by set_scrub above)
-
-			# audio
-			# volume_indicator (only when the stick is pushed more vertically
-			# than horizontally, so scrubbing sideways does not change volume)
-			if abs(left_joystick.y) > 0.1 and abs(left_joystick.y) >= abs(left_joystick.x):
-				add_volume_db(left_joystick.y * 20 * delta, vr_stuff.left_hand)
-			if abs(right_joystick.y) > 0.1 and abs(right_joystick.y) >= abs(right_joystick.x):
-				add_volume_db(right_joystick.y * 20 * delta, vr_stuff.right_hand)
-
-			# pause
-			if (vr_left_trigger.event == Switch.PRESSED) || (vr_right_trigger.event == Switch.PRESSED):
+			if absf(left_joystick.y) > 0.1 and absf(left_joystick.y) >= absf(left_joystick.x):
+				add_volume_percent(left_joystick.y * JOYSTICK_VOLUME_RATE * delta, left_hand)
+			if absf(right_joystick.y) > 0.1 and absf(right_joystick.y) >= absf(right_joystick.x):
+				add_volume_percent(right_joystick.y * JOYSTICK_VOLUME_RATE * delta, right_hand)
+			if vr_left_trigger.event == Switch.PRESSED or vr_right_trigger.event == Switch.PRESSED:
 				video_node.toggle_pause()
 
 
-func add_volume_db(delta: float, indicator_parent = null):
-	video_node.volume_db += delta
-	if indicator_parent:
-		volume_indicator.volume_db = video_node.volume_db
+func _pulse(hand: XRController3D, amplitude: float) -> void:
+	if hand == null or amplitude <= 0.0:
+		return
+	hand.trigger_haptic_pulse("haptic", 0.0, clampf(amplitude, 0.0, 1.0), 0.05, 0.0)
+
+
+func add_volume_percent(delta_percent: float, indicator_parent: Node = null) -> void:
+	video_node.adjust_volume_percent(delta_percent)
+	var snap: Dictionary = video_node.get_playback_snapshot()
+	if indicator_parent != null:
+		volume_indicator.set_level(float(snap.get("volume_percent", 100.0)), bool(snap.get("muted", false)))
 		volume_indicator.time_left = 100.0
-		if volume_indicator.is_inside_tree():
-			#volume_indicator.reparent(indicator_parent)
+		if volume_indicator.get_parent() != null and volume_indicator.get_parent() != indicator_parent:
 			volume_indicator.get_parent().remove_child(volume_indicator)
-			#print("ind rep")
-		indicator_parent.add_child(volume_indicator)
-		#print("ind add")
+		if volume_indicator.get_parent() == null:
+			indicator_parent.add_child(volume_indicator)
 		volume_indicator.visible = true
-	print("new vol:", video_node.volume_db)
 
 
-func _input(event):
-	# ESC toggles the menu. Handle it before the GUI so it works no matter
-	# which control has focus, but let an open menu dialog close first.
-	if event is InputEventKey and event.pressed and not event.echo:
-		if event.keycode == KEY_ESCAPE or event.key_label == KEY_ESCAPE:
-			if _is_menu_dialog_open():
-				return
-			toggle_menu()
+func _input(event: InputEvent) -> void:
+	if event.is_action_pressed("menu_toggle"):
+		_perform_action("menu_toggle")
+		get_viewport().set_input_as_handled()
+		return
+	if event.is_action_pressed("menu_back"):
+		if _is_menu_dialog_open():
+			if _menu != null:
+				_menu.call("back")
 			get_viewport().set_input_as_handled()
+			return
+		_perform_action("menu_back")
+		get_viewport().set_input_as_handled()
 
 
-func _unhandled_input(event):
-	# flat screen controls
-	if event is InputEventKey and event.pressed and not event.echo and not _is_menu_dialog_open():
-		if event.keycode >= KEY_1 and event.keycode <= KEY_3:
-			_change_room(event.keycode - KEY_1)
+func _unhandled_input(event: InputEvent) -> void:
+	if not _is_menu_dialog_open():
+		if event.is_action_pressed("seat_1"):
+			_change_room(0)
+			return
+		if event.is_action_pressed("seat_2"):
+			_change_room(1)
+			return
+		if event.is_action_pressed("seat_3"):
+			_change_room(2)
 			return
 
-	if event is InputEventKey and event.pressed:
-		if event.keycode == KEY_SPACE:
-			video_node.toggle_pause()
+	if event.is_action_pressed("play_pause"):
+		_perform_action("play_pause")
+	elif event.is_action_pressed("volume_up"):
+		video_node.raise_volume()
+	elif event.is_action_pressed("volume_down"):
+		video_node.lower_volume()
 
-		if event.keycode == KEY_UP:
-			video_node.raise_volume()
-		if event.keycode == KEY_DOWN:
-			video_node.lower_volume()
-
-	if vr_stuff:
+	if vr_stuff != null:
 		return
 
 	if event is InputEventScreenTouch and event.pressed and event.double_tap and not is_menu_open():
@@ -337,32 +395,31 @@ func _unhandled_input(event):
 		return
 
 	if event is InputEventMouseButton and event.pressed:
-		if event.button_index == MOUSE_BUTTON_MIDDLE && !is_menu_open():
+		if event.button_index == MOUSE_BUTTON_MIDDLE and not is_menu_open():
 			flatscreen_fps_mode_enabled = not flatscreen_fps_mode_enabled
 			if flatscreen_fps_mode_enabled:
 				Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 			else:
 				Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
-			landing.visible = not flatscreen_fps_mode_enabled and not video_node.current_file
+			landing.visible = not flatscreen_fps_mode_enabled and video_node.current_file.is_empty()
 		if event.button_index == MOUSE_BUTTON_RIGHT:
-			toggle_menu()
-
-		# this doesn't work for the file dialog...
-		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN && is_menu_open():
+			if is_menu_open() and _menu != null:
+				_menu.call("back")
+			else:
+				show_menu()
+		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN and is_menu_open():
 			menu_view.scroll_down()
-		elif event.button_index == MOUSE_BUTTON_WHEEL_UP && is_menu_open():
+		elif event.button_index == MOUSE_BUTTON_WHEEL_UP and is_menu_open():
 			menu_view.scroll_up()
 
-
 	# mouse move
-	var cam = get_viewport().get_camera_3d()
-	if (flatscreen_fps_mode_enabled or (Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT)
-			and not is_menu_open())) and event is InputEventMouseMotion:
-		var r = event.relative / 200
+	var cam := get_viewport().get_camera_3d()
+	if cam != null and (flatscreen_fps_mode_enabled or (Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and not is_menu_open())) and event is InputEventMouseMotion:
+		var r: Vector2 = event.relative / 200.0
 		cam.rotation.y += r.x
-		cam.rotation.x = clamp(cam.rotation.x + r.y, -TAU/4, TAU/4)
+		cam.rotation.x = clampf(cam.rotation.x + r.y, -TAU / 4.0, TAU / 4.0)
 
-	# mouse plane zoom # and
+	# mouse wheel volume
 	if event is InputEventMouseButton and event.is_pressed() and not is_menu_open():
 		if event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			video_node.lower_volume()

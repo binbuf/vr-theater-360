@@ -1,2 +1,6 @@
+geometry/*.obj filter=lfs diff=lfs merge=lfs -text
+thirdparty/Noto_Sans2/*.ttf filter=lfs diff=lfs merge=lfs -text
+icon.png filter=lfs diff=lfs merge=lfs -text
+installers/windows/*.ico filter=lfs diff=lfs merge=lfs -text
 assets/home/**/*.jpg filter=lfs diff=lfs merge=lfs -text
 docs/design/images/*.jpg filter=lfs diff=lfs merge=lfs -text

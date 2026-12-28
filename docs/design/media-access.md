@@ -1,6 +1,12 @@
 # Media access and platform validation
 
-Accepted design, pending implementation. The current player uses an embedded file dialog and a separate web picker. The [player controls](player.md) will share one Media Browser across flat and immersive modes. Platform adapters supply accessible items and permissions. The [player core](adr/0002-shared-player-core.md) applies the same capability and playlist rules everywhere.
+Accepted design; M1 native implementation in progress. The original player used an embedded file dialog and a separate web picker. The [player controls](player.md) share one Media Browser across flat and immersive modes. Platform adapters supply accessible items and permissions. The [player core](adr/0002-shared-player-core.md) applies the same capability and playlist rules everywhere.
+
+**Implementation status (2026-12-28)**
+
+Native builds use an in-panel filesystem browser with common folders, Recents, Up and breadcrumb navigation. GDScript enumerates files. The C++ core owns filtering, folders-first natural sorting, playlist order, recents validation, capability presets, projection detection and settings serialization. The optional native FFmpeg addon provides additional container and codec support when installed.
+
+The flat Web player uses the same browser with an Add file button. A user-selected image or Theora file is copied in chunks into the session’s virtual filesystem. This consumes memory proportional to the file size. Reload clears the imported library and settings. Large-file streaming, browser MP4/WebM, WebXR, Android MediaStore/SAF, persistent permission providers and camera import adapters remain planned.
 
 ## Files and playlists
 

@@ -1,0 +1,1182 @@
+extends Control
+
+signal close_requested
+signal recenter_menu_requested
+signal recenter_home_requested
+signal seat_selected(index: int)
+signal exit_requested
+
+const GOLD := Color("f2c990")
+const INK := Color("171b21")
+const INK_SOFT := Color("0f1217")
+const TEXT := Color("ebebed")
+const MUTED := Color("a9b0ba")
+const DANGER := Color("ff8a80")
+const FONT: Font = preload("res://thirdparty/Noto_Sans2/NotoSans-Medium.ttf")
+
+const ROOM_LABELS: Array[String] = ["Theater", "Living room", "Pool patio"]
+const ROOM_ICONS: Array[Texture2D] = [
+	preload("res://assets/home/theater.svg"),
+	preload("res://assets/home/living.svg"),
+	preload("res://assets/home/patio.svg"),
+]
+const PROJECTION_LABELS: Array[String] = ["Flat", "180°", "360°", "360° EAC"]
+const STEREO_LABELS: Array[String] = ["Mono", "SBS", "TB"]
+const TAB_LABELS: Array[String] = ["Playback", "Home", "Display", "Audio", "Files"]
+
+const SETTINGS_PATH := "user://player_settings.cfg"
+
+@export var video_node: VideoNode = null
+
+var _core: PlayerCoreAdapter = null
+var _home_core: HomeCoreAdapter = null
+var _media_core: MediaCoreAdapter = null
+var _home: Node = null
+
+var _theme: Theme
+var _tab_buttons: Array[Button] = []
+var _pages: Array[Control] = []
+var _active_tab: int = 0
+var _updating: bool = false
+var _scrubbing: bool = false
+var _volume_dragging: bool = false
+var _initialized: bool = false
+
+# Header
+var _file_label: Label
+var _badge_label: Label
+var _status_label: Label
+# Playback
+var _playback_status: Label
+var _loop_button: Button
+var _autopause_button: Button
+var _media_info: Label
+# Home
+var _seat_buttons: Array[Button] = []
+var _home_status: Label
+# Display
+var _auto_button: Button
+var _projection_buttons: Array[Button] = []
+var _stereo_buttons: Array[Button] = []
+var _swap_button: Button
+var _zoom_label: Label
+var _zoom_out_button: Button
+var _zoom_in_button: Button
+var _zoom_reset_button: Button
+var _recenter_view_button: Button
+# Audio
+var _mute_button: Button
+var _volume_slider: HSlider
+var _volume_percent_label: Label
+var _volume_db_label: Label
+var _audio_info: Label
+# Footer
+var _prev_button: Button
+var _skip_back_button: Button
+var _play_button: Button
+var _skip_forward_button: Button
+var _next_button: Button
+var _footer_panel: PanelContainer
+var _scrub_slider: HSlider
+var _elapsed_label: Label
+var _duration_label: Label
+var _hint_label: Label
+# Files
+var _location_buttons: Array[Button] = []
+var _location_paths: Array[String] = []
+var _location_labels: Array[String] = []
+var _breadcrumb_label: Label
+var _up_button: Button
+var _file_list_box: VBoxContainer
+var _file_scroll: ScrollContainer
+var _selected_label: Label
+var _open_button: Button
+var _browser_error: Label
+var _browser_entries: Array[Dictionary] = []
+var _selected_path: String = ""
+var _browser_dir: String = ""
+var _recents: PackedStringArray = PackedStringArray()
+var _last_folder: String = ""
+var _pick_button: Button
+var _pick_callback: Object
+var _import_file: FileAccess
+var _import_path: String = ""
+var _import_size: int = 0
+const WEB_MEDIA := "/tmp/vrplayer"
+var _settings_loaded: bool = false
+# Dialog
+var _exit_dialog: ConfirmationDialog
+
+
+func _ready() -> void:
+	_theme = _build_theme()
+	theme = _theme
+	_build_ui()
+
+
+func bind(video: VideoNode, home: Node = null) -> void:
+	video_node = video
+	_home = home
+	_core = video_node.core
+	_home_core = video_node.home_core
+	_media_core = video_node.media_core
+	if _core != null and not _initialized:
+		_initialized = true
+		_load_settings()
+
+
+func _style(bg: Color, radius: int = 16, border: Color = Color(1, 1, 1, 0.08)) -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = bg
+	style.set_corner_radius_all(radius)
+	style.border_color = border
+	style.set_border_width_all(1)
+	style.content_margin_left = 18
+	style.content_margin_right = 18
+	style.content_margin_top = 10
+	style.content_margin_bottom = 10
+	return style
+
+
+func _build_theme() -> Theme:
+	var t := Theme.new()
+	t.default_font = FONT
+	t.default_font_size = 28
+	t.set_stylebox("normal", "Button", _style(Color("202630")))
+	t.set_stylebox("hover", "Button", _style(Color("2c3440"), 16, Color(1, 1, 1, 0.16)))
+	t.set_stylebox("pressed", "Button", _style(GOLD, 16, GOLD))
+	t.set_stylebox("disabled", "Button", _style(Color("171b21"), 16, Color(1, 1, 1, 0.04)))
+	t.set_stylebox("focus", "Button", _style(Color(0, 0, 0, 0), 16, GOLD))
+	t.set_color("font_color", "Button", TEXT)
+	t.set_color("font_hover_color", "Button", Color.WHITE)
+	t.set_color("font_pressed_color", "Button", INK)
+	t.set_color("font_hover_pressed_color", "Button", INK)
+	t.set_color("font_focus_color", "Button", TEXT)
+	t.set_color("font_disabled_color", "Button", Color("68707b"))
+	t.set_font_size("font_size", "Button", 28)
+	t.set_stylebox("panel", "PanelContainer", _style(Color("151a21"), 20, Color(1, 1, 1, 0.07)))
+	t.set_color("font_color", "Label", TEXT)
+	t.set_font_size("font_size", "Label", 28)
+	t.set_color("font_color", "CheckButton", TEXT)
+	t.set_font_size("font_size", "CheckButton", 28)
+	t.set_stylebox("panel", "PopupPanel", _style(Color("151a21"), 18, Color(1, 1, 1, 0.12)))
+	return t
+
+
+func _button(text: String, min_size: Vector2 = Vector2(72, 72), toggle: bool = false) -> Button:
+	var button := Button.new()
+	button.text = text
+	button.custom_minimum_size = min_size
+	button.focus_mode = Control.FOCUS_ALL
+	if toggle:
+		button.toggle_mode = true
+	button.add_theme_font_override("font", FONT)
+	button.add_theme_font_size_override("font_size", 28)
+	return button
+
+
+func _label(text: String, size: int = 28, color: Color = TEXT) -> Label:
+	var label := Label.new()
+	label.text = text
+	label.add_theme_font_override("font", FONT)
+	label.add_theme_font_size_override("font_size", size)
+	label.add_theme_color_override("font_color", color)
+	return label
+
+
+func _build_ui() -> void:
+	var bg := ColorRect.new()
+	bg.color = INK_SOFT
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(bg)
+
+	var margin := MarginContainer.new()
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	margin.add_theme_constant_override("margin_left", 34)
+	margin.add_theme_constant_override("margin_right", 34)
+	margin.add_theme_constant_override("margin_top", 24)
+	margin.add_theme_constant_override("margin_bottom", 22)
+	add_child(margin)
+
+	var root_box := VBoxContainer.new()
+	root_box.add_theme_constant_override("separation", 14)
+	margin.add_child(root_box)
+
+	_build_header(root_box)
+	_build_tabs(root_box)
+	_build_pages(root_box)
+	_build_footer(root_box)
+
+	_exit_dialog = ConfirmationDialog.new()
+	_exit_dialog.name = "ExitDialog"
+	_exit_dialog.title = "Exit VR Media Player"
+	_exit_dialog.dialog_text = "Close the player and return to your home environment?"
+	_exit_dialog.ok_button_text = "Exit"
+	_exit_dialog.cancel_button_text = "Cancel"
+	_exit_dialog.handle_input_locally = false
+	_exit_dialog.confirmed.connect(func() -> void: exit_requested.emit())
+	add_child(_exit_dialog)
+
+
+func _build_header(parent: VBoxContainer) -> void:
+	var header := HBoxContainer.new()
+	header.add_theme_constant_override("separation", 14)
+	parent.add_child(header)
+	var now := _label("NOW PLAYING", 22, GOLD)
+	header.add_child(now)
+	_file_label = _label("No media", 34)
+	_file_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_file_label.clip_text = true
+	_file_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	header.add_child(_file_label)
+	_badge_label = _label("Ready", 26, GOLD)
+	header.add_child(_badge_label)
+	var exit_button := _button("Exit", Vector2(96, 64))
+	exit_button.pressed.connect(func() -> void: _exit_dialog.popup_centered(Vector2i(560, 260)))
+	header.add_child(exit_button)
+	var close_button := _button("Close", Vector2(112, 64))
+	close_button.pressed.connect(func() -> void: close_requested.emit())
+	header.add_child(close_button)
+
+
+func _build_tabs(parent: VBoxContainer) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	parent.add_child(row)
+	var group := ButtonGroup.new()
+	for i in TAB_LABELS.size():
+		var button := _button(TAB_LABELS[i], Vector2(120, 64), true)
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.button_group = group
+		button.pressed.connect(_show_tab.bind(i))
+		row.add_child(button)
+		_tab_buttons.append(button)
+	_tab_buttons[0].button_pressed = true
+
+
+func _page() -> VBoxContainer:
+	var page := VBoxContainer.new()
+	page.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	page.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	page.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	page.add_theme_constant_override("separation", 16)
+	_pages.append(page)
+	return page
+
+
+func _build_pages(parent: VBoxContainer) -> void:
+	var content_panel := PanelContainer.new()
+	content_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	parent.add_child(content_panel)
+	var content_margin := MarginContainer.new()
+	content_margin.add_theme_constant_override("margin_left", 26)
+	content_margin.add_theme_constant_override("margin_right", 26)
+	content_margin.add_theme_constant_override("margin_top", 18)
+	content_margin.add_theme_constant_override("margin_bottom", 18)
+	content_panel.add_child(content_margin)
+	var content := Control.new()
+	content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	content.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	content_margin.add_child(content)
+
+	# Playback page.
+	var playback := _page()
+	content.add_child(playback)
+	_playback_status = _label("Open media to begin.", 30)
+	_playback_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	playback.add_child(_playback_status)
+	var playback_row := HBoxContainer.new()
+	playback_row.add_theme_constant_override("separation", 14)
+	playback.add_child(playback_row)
+	_loop_button = _button("Loop: On", Vector2(220, 72), true)
+	_loop_button.pressed.connect(_on_loop_pressed)
+	playback_row.add_child(_loop_button)
+	_autopause_button = _button("Pause when headset removed: On", Vector2(460, 72), true)
+	_autopause_button.pressed.connect(_on_autopause_pressed)
+	playback_row.add_child(_autopause_button)
+	_media_info = _label("", 24, MUTED)
+	_media_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	playback.add_child(_media_info)
+	var playback_spacer := Control.new()
+	playback_spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	playback.add_child(playback_spacer)
+
+	# Home page.
+	var home_page := _page()
+	content.add_child(home_page)
+	home_page.add_child(_label("Choose a seat. Playback continues while the room changes.", 28, MUTED))
+	var seats := HBoxContainer.new()
+	seats.add_theme_constant_override("separation", 16)
+	home_page.add_child(seats)
+	var seat_group := ButtonGroup.new()
+	for i in ROOM_LABELS.size():
+		var seat := _button(ROOM_LABELS[i], Vector2(240, 132), true)
+		seat.icon = ROOM_ICONS[i]
+		seat.expand_icon = true
+		seat.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		seat.button_group = seat_group
+		seat.pressed.connect(_on_seat_pressed.bind(i))
+		seats.add_child(seat)
+		_seat_buttons.append(seat)
+	_home_status = _label("", 26, MUTED)
+	home_page.add_child(_home_status)
+	var home_actions := HBoxContainer.new()
+	home_actions.add_theme_constant_override("separation", 14)
+	home_page.add_child(home_actions)
+	var recenter_home := _button("Recenter Home", Vector2(260, 72))
+	recenter_home.pressed.connect(func() -> void: recenter_home_requested.emit())
+	home_actions.add_child(recenter_home)
+	var recenter_menu := _button("Recenter Menu", Vector2(260, 72))
+	recenter_menu.pressed.connect(func() -> void: recenter_menu_requested.emit())
+	home_actions.add_child(recenter_menu)
+	var home_spacer := Control.new()
+	home_spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	home_page.add_child(home_spacer)
+
+	# Display page.
+	var display := _page()
+	content.add_child(display)
+	var auto_row := HBoxContainer.new()
+	auto_row.add_theme_constant_override("separation", 14)
+	display.add_child(auto_row)
+	_auto_button = _button("Auto-detect format", Vector2(280, 72))
+	_auto_button.pressed.connect(_on_auto_pressed)
+	auto_row.add_child(_auto_button)
+	var auto_note := _label("Manual changes stop auto-detect for this item.", 24, MUTED)
+	auto_row.add_child(auto_note)
+	var projection_row := HBoxContainer.new()
+	projection_row.add_theme_constant_override("separation", 10)
+	display.add_child(projection_row)
+	projection_row.add_child(_label("Projection", 26, MUTED))
+	var proj_group := ButtonGroup.new()
+	for i in PROJECTION_LABELS.size():
+		var button := _button(PROJECTION_LABELS[i], Vector2(128, 72), true)
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.button_group = proj_group
+		button.pressed.connect(_on_projection_pressed.bind(i))
+		projection_row.add_child(button)
+		_projection_buttons.append(button)
+	var stereo_row := HBoxContainer.new()
+	stereo_row.add_theme_constant_override("separation", 10)
+	display.add_child(stereo_row)
+	stereo_row.add_child(_label("Stereo", 26, MUTED))
+	var stereo_group := ButtonGroup.new()
+	for i in STEREO_LABELS.size():
+		var button := _button(STEREO_LABELS[i], Vector2(128, 72), true)
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.button_group = stereo_group
+		button.pressed.connect(_on_stereo_pressed.bind(i))
+		stereo_row.add_child(button)
+		_stereo_buttons.append(button)
+	_swap_button = _button("Swap eyes", Vector2(200, 72), true)
+	_swap_button.pressed.connect(_on_swap_pressed)
+	stereo_row.add_child(_swap_button)
+	var zoom_row := HBoxContainer.new()
+	zoom_row.add_theme_constant_override("separation", 10)
+	display.add_child(zoom_row)
+	_zoom_out_button = _button("− Zoom", Vector2(160, 72))
+	_zoom_out_button.pressed.connect(func() -> void: if video_node: video_node.zoom_out())
+	zoom_row.add_child(_zoom_out_button)
+	_zoom_label = _label("100%", 28)
+	_zoom_label.custom_minimum_size = Vector2(110, 0)
+	_zoom_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	zoom_row.add_child(_zoom_label)
+	_zoom_in_button = _button("Zoom +", Vector2(160, 72))
+	_zoom_in_button.pressed.connect(func() -> void: if video_node: video_node.zoom_in())
+	zoom_row.add_child(_zoom_in_button)
+	_zoom_reset_button = _button("Reset", Vector2(140, 72))
+	_zoom_reset_button.pressed.connect(func() -> void: if video_node: video_node.reset_zoom())
+	zoom_row.add_child(_zoom_reset_button)
+	_recenter_view_button = _button("Recenter View", Vector2(220, 72))
+	_recenter_view_button.pressed.connect(func() -> void: if video_node: video_node.recenter_view())
+	zoom_row.add_child(_recenter_view_button)
+	var display_spacer := Control.new()
+	display_spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	display.add_child(display_spacer)
+
+	# Audio page.
+	var audio := _page()
+	content.add_child(audio)
+	audio.add_child(_label("Volume is a bounded 0–100% level; 100% is 0 dB.", 26, MUTED))
+	var audio_row := HBoxContainer.new()
+	audio_row.add_theme_constant_override("separation", 16)
+	audio.add_child(audio_row)
+	_mute_button = _button("Mute", Vector2(180, 72), true)
+	_mute_button.pressed.connect(_on_mute_pressed)
+	audio_row.add_child(_mute_button)
+	_volume_slider = HSlider.new()
+	_volume_slider.min_value = 0.0
+	_volume_slider.max_value = 100.0
+	_volume_slider.step = 5.0
+	_volume_slider.value = 100.0
+	_volume_slider.custom_minimum_size = Vector2(420, 72)
+	_volume_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_volume_slider.value_changed.connect(_on_volume_slider_changed)
+	_volume_slider.drag_started.connect(func() -> void: _volume_dragging = true)
+	_volume_slider.drag_ended.connect(_on_volume_drag_ended)
+	audio_row.add_child(_volume_slider)
+	_volume_percent_label = _label("100%", 34, GOLD)
+	_volume_percent_label.custom_minimum_size = Vector2(130, 0)
+	_volume_percent_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	audio_row.add_child(_volume_percent_label)
+	_volume_db_label = _label("0.0 dB", 26, MUTED)
+	_volume_db_label.custom_minimum_size = Vector2(150, 0)
+	_volume_db_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	audio_row.add_child(_volume_db_label)
+	_audio_info = _label("", 24, MUTED)
+	audio.add_child(_audio_info)
+	var audio_spacer := Control.new()
+	audio_spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	audio.add_child(audio_spacer)
+
+	# Files page.
+	var files := _page()
+	content.add_child(files)
+	_build_files_page(files)
+
+	_show_tab(0)
+
+
+func _build_files_page(page: VBoxContainer) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 14)
+	row.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	page.add_child(row)
+
+	var side_scroll := ScrollContainer.new()
+	side_scroll.custom_minimum_size = Vector2(250, 0)
+	side_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	row.add_child(side_scroll)
+	var side := VBoxContainer.new()
+	side.add_theme_constant_override("separation", 8)
+	side_scroll.add_child(side)
+	if CoreBridge.is_web():
+		_pick_button = _button("Add file", Vector2(220, 72))
+		_pick_button.pressed.connect(_pick_web_file)
+		side.add_child(_pick_button)
+	var recents_button := _button("Recents", Vector2(220, 56))
+	recents_button.add_theme_font_size_override("font_size", 24)
+	recents_button.pressed.connect(func() -> void: _show_recents())
+	side.add_child(recents_button)
+	var locations := _discover_locations()
+	for entry in locations:
+		var label: String = entry["label"]
+		var path: String = entry["path"]
+		_location_labels.append(label)
+		_location_paths.append(path)
+		var button := _button(label, Vector2(220, 56))
+		button.add_theme_font_size_override("font_size", 24)
+		button.pressed.connect(_open_location.bind(_location_paths.size() - 1))
+		side.add_child(button)
+		_location_buttons.append(button)
+
+	var main := VBoxContainer.new()
+	main.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	main.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	main.add_theme_constant_override("separation", 10)
+	row.add_child(main)
+	var crumb_row := HBoxContainer.new()
+	crumb_row.add_theme_constant_override("separation", 10)
+	main.add_child(crumb_row)
+	_up_button = _button("Up", Vector2(90, 64))
+	_up_button.visible = not CoreBridge.is_web()
+	_up_button.pressed.connect(_on_up_pressed)
+	crumb_row.add_child(_up_button)
+	_breadcrumb_label = _label("Home", 26, MUTED)
+	_breadcrumb_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_breadcrumb_label.clip_text = true
+	_breadcrumb_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	crumb_row.add_child(_breadcrumb_label)
+
+	_file_scroll = ScrollContainer.new()
+	_file_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_file_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	main.add_child(_file_scroll)
+	_file_list_box = VBoxContainer.new()
+	_file_list_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_file_list_box.add_theme_constant_override("separation", 8)
+	_file_scroll.add_child(_file_list_box)
+
+	var action_row := HBoxContainer.new()
+	action_row.add_theme_constant_override("separation", 12)
+	main.add_child(action_row)
+	_selected_label = _label("Select a media file", 24, MUTED)
+	_selected_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_selected_label.clip_text = true
+	_selected_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	action_row.add_child(_selected_label)
+	_open_button = _button("Open", Vector2(140, 72))
+	_open_button.disabled = true
+	_open_button.pressed.connect(_on_open_pressed)
+	action_row.add_child(_open_button)
+	_browser_error = _label("", 24, DANGER)
+	_browser_error.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	main.add_child(_browser_error)
+
+
+func _build_footer(parent: VBoxContainer) -> void:
+	var panel := PanelContainer.new()
+	_footer_panel = panel
+	parent.add_child(panel)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 8)
+	panel.add_child(box)
+	var transport := HBoxContainer.new()
+	transport.add_theme_constant_override("separation", 10)
+	box.add_child(transport)
+	_prev_button = _button("⏮ Prev", Vector2(150, 72))
+	_prev_button.pressed.connect(func() -> void: if video_node: video_node.load_prev_file())
+	transport.add_child(_prev_button)
+	_skip_back_button = _button("−30 s", Vector2(140, 72))
+	_skip_back_button.button_down.connect(_on_skip_back_down)
+	_skip_back_button.button_up.connect(_on_skip_back_up)
+	transport.add_child(_skip_back_button)
+	_play_button = _button("Play", Vector2(180, 76))
+	_play_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_play_button.add_theme_stylebox_override("normal", _style(Color("d9b47e"), 16, GOLD))
+	_play_button.add_theme_stylebox_override("hover", _style(GOLD, 16, GOLD))
+	_play_button.add_theme_color_override("font_color", INK)
+	_play_button.add_theme_color_override("font_hover_color", INK)
+	_play_button.add_theme_color_override("font_focus_color", INK)
+	_play_button.pressed.connect(_on_play_pressed)
+	transport.add_child(_play_button)
+	_skip_forward_button = _button("+30 s", Vector2(140, 72))
+	_skip_forward_button.button_down.connect(_on_skip_forward_down)
+	_skip_forward_button.button_up.connect(_on_skip_forward_up)
+	transport.add_child(_skip_forward_button)
+	_next_button = _button("Next ⏭", Vector2(150, 72))
+	_next_button.pressed.connect(func() -> void: if video_node: video_node.load_next_file())
+	transport.add_child(_next_button)
+
+	var scrub_row := HBoxContainer.new()
+	scrub_row.add_theme_constant_override("separation", 14)
+	box.add_child(scrub_row)
+	_elapsed_label = _label("0:00", 28)
+	_elapsed_label.custom_minimum_size = Vector2(120, 0)
+	scrub_row.add_child(_elapsed_label)
+	_scrub_slider = HSlider.new()
+	_scrub_slider.min_value = 0.0
+	_scrub_slider.max_value = 1000.0
+	_scrub_slider.step = 0.1
+	_scrub_slider.custom_minimum_size = Vector2(300, 64)
+	_scrub_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_scrub_slider.value_changed.connect(_on_scrub_value_changed)
+	_scrub_slider.drag_started.connect(_on_scrub_drag_started)
+	_scrub_slider.drag_ended.connect(_on_scrub_drag_ended)
+	scrub_row.add_child(_scrub_slider)
+	_duration_label = _label("0:00", 28)
+	_duration_label.custom_minimum_size = Vector2(120, 0)
+	_duration_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	scrub_row.add_child(_duration_label)
+	_hint_label = _label("Trigger Select · Grip Switch Hand · B Back", 22, MUTED)
+	box.add_child(_hint_label)
+
+
+func _discover_locations() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if CoreBridge.is_web():
+		DirAccess.make_dir_recursive_absolute(WEB_MEDIA)
+		out.append({"label": "This session", "path": WEB_MEDIA})
+		return out
+	var seen: Dictionary = {}
+	var candidates: Array[Dictionary] = [
+		{"label": "Desktop", "dir": OS.SYSTEM_DIR_DESKTOP},
+		{"label": "Documents", "dir": OS.SYSTEM_DIR_DOCUMENTS},
+		{"label": "Downloads", "dir": OS.SYSTEM_DIR_DOWNLOADS},
+		{"label": "Videos", "dir": OS.SYSTEM_DIR_MOVIES},
+		{"label": "Pictures", "dir": OS.SYSTEM_DIR_PICTURES},
+		{"label": "DCIM", "dir": OS.SYSTEM_DIR_DCIM},
+	]
+	for candidate in candidates:
+		var path := OS.get_system_dir(int(candidate["dir"]))
+		if path != "" and DirAccess.dir_exists_absolute(path) and not seen.has(path):
+			seen[path] = true
+			out.append({"label": str(candidate["label"]), "path": path})
+	var home_path := OS.get_environment("USERPROFILE")
+	if home_path == "":
+		home_path = OS.get_environment("HOME")
+	if home_path == "":
+		home_path = OS.get_system_dir(OS.SYSTEM_DIR_DOCUMENTS).get_base_dir()
+	if home_path != "" and DirAccess.dir_exists_absolute(home_path) and not seen.has(home_path):
+		out.append({"label": "Home", "path": home_path})
+	return out
+
+
+func _show_tab(index: int) -> void:
+	_active_tab = clampi(index, 0, _pages.size() - 1)
+	for i in _pages.size():
+		_pages[i].visible = i == _active_tab
+	for i in _tab_buttons.size():
+		_tab_buttons[i].set_pressed_no_signal(i == _active_tab)
+	# The Files tab uses the footer space for the browser list; transport
+	# returns as soon as the user leaves Files or opens media.
+	if _footer_panel != null:
+		_footer_panel.visible = _active_tab != 4
+	if _active_tab == 4 and _browser_entries.is_empty() and _browser_dir == "":
+		if CoreBridge.is_web():
+			_open_directory(WEB_MEDIA)
+			return
+		var start := _last_folder if _last_folder != "" and DirAccess.dir_exists_absolute(_last_folder) else ""
+		if start == "":
+			for entry in _discover_locations():
+				if str(entry["label"]) == "Videos":
+					start = str(entry["path"])
+					break
+		if start != "":
+			_open_directory(start)
+		else:
+			_show_recents()
+
+
+func back() -> bool:
+	if _exit_dialog != null and _exit_dialog.visible:
+		_exit_dialog.hide()
+		return true
+	if _active_tab != 0:
+		_show_tab(0)
+		return true
+	close_requested.emit()
+	return false
+
+
+func select_seat(index: int) -> void:
+	seat_selected.emit(index)
+
+
+func open_files_tab() -> void:
+	_show_tab(4)
+
+
+func is_dialog_open() -> bool:
+	return _exit_dialog != null and _exit_dialog.visible
+
+
+func set_input_hint(text: String) -> void:
+	if _hint_label != null:
+		_hint_label.text = text
+
+
+# ---------------------------------------------------------------------------
+# Settings and recents (I/O lives here; schema/serialization live in C++).
+
+func _load_settings() -> void:
+	if _settings_loaded or _media_core == null:
+		return
+	_settings_loaded = true
+	var defaults: Dictionary = _media_core.default_settings()
+	var settings: Dictionary = defaults
+	if not CoreBridge.is_web() and FileAccess.file_exists(SETTINGS_PATH):
+		var file := FileAccess.open(SETTINGS_PATH, FileAccess.READ)
+		if file != null:
+			var parsed: Dictionary = _media_core.parse_settings(file.get_as_text())
+			if bool(parsed.get("valid", false)):
+				settings = parsed
+	_recents = PackedStringArray(settings.get("recents", PackedStringArray()))
+	_last_folder = str(settings.get("last_folder", ""))
+	if video_node != null:
+		video_node.is_loop = bool(settings.get("loop", true))
+		video_node.set_loop(video_node.is_loop)
+		video_node.set_volume_percent(float(settings.get("volume_percent", 100.0)))
+		video_node.set_mute(bool(settings.get("muted", false)))
+		video_node.core.set_auto_pause_on_presence_loss(bool(settings.get("auto_pause_on_presence_loss", true)))
+		video_node._drain_core_commands()
+
+
+func _save_settings() -> void:
+	if CoreBridge.is_web():
+		return
+	if _media_core == null or video_node == null:
+		return
+	var snap: Dictionary = video_node.core.get_snapshot()
+	var settings: Dictionary = _media_core.default_settings()
+	settings["version"] = 1
+	settings["volume_percent"] = float(snap.get("volume_percent", 100.0))
+	settings["muted"] = bool(snap.get("muted", false))
+	settings["loop"] = bool(snap.get("loop", true))
+	settings["auto_pause_on_presence_loss"] = bool(snap.get("auto_pause_on_presence_loss", true))
+	settings["last_folder"] = _last_folder
+	settings["recents"] = _recents
+	var file := FileAccess.open(SETTINGS_PATH, FileAccess.WRITE)
+	if file != null:
+		file.store_string(_media_core.serialize_settings(settings))
+		file.close()
+
+
+# ---------------------------------------------------------------------------
+# Actions.
+
+func _on_play_pressed() -> void:
+	if video_node != null:
+		video_node.toggle_pause()
+
+
+func _on_skip_back_down() -> void:
+	if video_node != null:
+		video_node.press_seek(-1)
+
+
+func _on_skip_back_up() -> void:
+	if video_node != null:
+		video_node.release_seek()
+
+
+func _on_skip_forward_down() -> void:
+	if video_node != null:
+		video_node.press_seek(1)
+
+
+func _on_skip_forward_up() -> void:
+	if video_node != null:
+		video_node.release_seek()
+
+
+func _on_scrub_drag_started() -> void:
+	_scrubbing = true
+	if video_node != null:
+		video_node.begin_scrub_interaction()
+
+
+func _on_scrub_value_changed(value: float) -> void:
+	if _updating or _scrub_slider == null or video_node == null:
+		return
+	if _scrubbing:
+		video_node.scrub_to(value)
+	else:
+		video_node.scrub_to(value)
+		video_node.end_scrub_interaction()
+
+
+func _on_scrub_drag_ended(_value_changed: bool) -> void:
+	_scrubbing = false
+	if video_node != null:
+		video_node.end_scrub_interaction()
+
+
+func _on_volume_slider_changed(value: float) -> void:
+	if _updating or video_node == null:
+		return
+	video_node.set_volume_percent(value)
+	_save_settings()
+
+
+func _on_volume_drag_ended(_value_changed: bool) -> void:
+	_volume_dragging = false
+
+
+func _on_mute_pressed() -> void:
+	if video_node == null:
+		return
+	video_node.toggle_mute()
+	_save_settings()
+
+
+func _on_loop_pressed() -> void:
+	if video_node == null or _updating:
+		return
+	video_node.set_loop(_loop_button.button_pressed)
+	_save_settings()
+
+
+func _on_autopause_pressed() -> void:
+	if video_node == null or _updating:
+		return
+	video_node.core.set_auto_pause_on_presence_loss(_autopause_button.button_pressed)
+	video_node._drain_core_commands()
+	_save_settings()
+
+
+func _on_seat_pressed(index: int) -> void:
+	seat_selected.emit(index)
+
+
+func _on_auto_pressed() -> void:
+	if video_node != null:
+		video_node.rerun_auto_detect()
+
+
+func _on_projection_pressed(index: int) -> void:
+	if _updating or video_node == null:
+		return
+	video_node.set_projection(index)
+
+
+func _on_stereo_pressed(index: int) -> void:
+	if _updating or video_node == null:
+		return
+	if index == 0:
+		video_node.set_stereo_manual(false, video_node.get_stereo_layout())
+	else:
+		video_node.set_stereo_manual(true, index - 1)
+
+
+func _on_swap_pressed() -> void:
+	if video_node != null and not _updating:
+		video_node.set_swap_eyes(_swap_button.button_pressed)
+
+
+# ---------------------------------------------------------------------------
+# Files browser.
+
+func _pick_web_file() -> void:
+	var js: Object = Engine.get_singleton("JavaScriptBridge")
+	var bridge: Variant = js.call("get_interface", "VRPlayerBridge")
+	if bridge == null:
+		_browser_error.text = "Media controls unavailable. Reload this page."
+		return
+	var caps := _media_core.get_capabilities(_preset())
+	var extensions := PackedStringArray(caps["image_exts"])
+	extensions.append_array(PackedStringArray(caps["video_exts"]))
+	_pick_callback = js.call("create_callback", _receive_web_file)
+	_pick_button.disabled = true
+	_browser_error.text = ""
+	bridge.pickFile("." + ",.".join(extensions), _pick_callback)
+
+
+func _receive_web_file(args: Array) -> void:
+	match str(args[0]):
+		"open":
+			var filename := str(args[1]).get_file().validate_filename()
+			_import_size = int(args[2])
+			if _media_core.classify_path(filename, _preset()) == 0 or _import_size <= 0:
+				_browser_error.text = "Choose a supported image or OGV video."
+				return
+			_import_path = WEB_MEDIA.path_join(filename)
+			var suffix := 1
+			while FileAccess.file_exists(_import_path):
+				_import_path = WEB_MEDIA.path_join("%s (%d).%s" % [filename.get_basename(), suffix, filename.get_extension()])
+				suffix += 1
+			_import_file = FileAccess.open(_import_path, FileAccess.WRITE)
+			_selected_label.text = "Reading local file…"
+			return
+		"data":
+			if _import_file != null:
+				var js: Object = Engine.get_singleton("JavaScriptBridge")
+				var bytes: PackedByteArray = js.call("js_buffer_to_packed_byte_array", args[1])
+				_import_file.store_buffer(bytes)
+			return
+	_pick_button.disabled = false
+	if _import_path.is_empty():
+		return
+	var complete := str(args[0]) == "complete" and _import_file != null and _import_file.get_position() == _import_size
+	if _import_file != null:
+		_import_file.close()
+		_import_file = null
+	var path := _import_path
+	_import_path = ""
+	if not complete:
+		DirAccess.remove_absolute(path)
+		_browser_error.text = "Could not read the local file."
+		return
+	_open_directory(WEB_MEDIA)
+	_selected_path = path
+	_on_open_pressed()
+
+
+func _open_location(index: int) -> void:
+	if index >= 0 and index < _location_paths.size():
+		_open_directory(_location_paths[index])
+
+
+func _on_up_pressed() -> void:
+	if _browser_dir == "":
+		return
+	var parent := _browser_dir.get_base_dir()
+	if parent != "" and parent != _browser_dir and DirAccess.dir_exists_absolute(parent):
+		_open_directory(parent)
+
+
+func _open_directory(path: String) -> void:
+	_browser_error.text = ""
+	_selected_path = ""
+	_selected_label.text = "Select a media file"
+	_open_button.disabled = true
+	_browser_entries.clear()
+	_clear_file_list()
+	var dir := DirAccess.open(path)
+	if dir == null:
+		_browser_error.text = "This folder cannot be read. Check permission and try again."
+		return
+	_browser_dir = path
+	_last_folder = path
+	_breadcrumb_label.text = "This session" if CoreBridge.is_web() else path
+	var raw_entries: Array = []
+	dir.list_dir_begin()
+	var name := dir.get_next()
+	while name != "":
+		if name != "." and name != "..":
+			raw_entries.append({
+				"name": name,
+				"path": path.path_join(name),
+				"is_dir": dir.current_is_dir(),
+				"hidden": name.begins_with("."),
+			})
+		name = dir.get_next()
+	dir.list_dir_end()
+	var filtered: Array = _media_core.filter_entries(raw_entries, _preset(), false)
+	var max_rows := 300
+	for i in mini(filtered.size(), max_rows):
+		var entry: Dictionary = filtered[i]
+		_browser_entries.append(entry)
+	if filtered.size() > max_rows:
+		var note := _label("Showing the first %d entries. Open a more specific folder to narrow the list." % max_rows, 22, MUTED)
+		_file_list_box.add_child(note)
+	if _browser_entries.is_empty():
+		if CoreBridge.is_web():
+			_selected_label.text = "Add a local image or OGV. Files stay in this tab."
+		else:
+			_browser_error.text = "No playable media or subfolders in this folder."
+		return
+	_render_browser_entries()
+
+
+func _clear_file_list() -> void:
+	for child in _file_list_box.get_children():
+		child.queue_free()
+
+
+func _render_browser_entries() -> void:
+	_clear_file_list()
+	for entry in _browser_entries:
+		var button := _button("", Vector2(200, 72), true)
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		button.clip_text = true
+		button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		var is_dir: bool = bool(entry.get("is_dir", false))
+		button.text = ("Folder  " if is_dir else "") + str(entry.get("name", ""))
+		button.add_theme_font_size_override("font_size", 26)
+		button.pressed.connect(_on_browser_entry_pressed.bind(entry))
+		button.gui_input.connect(_on_browser_entry_gui_input.bind(entry, button))
+		_file_list_box.add_child(button)
+	_scroll_to_top.call_deferred()
+
+
+func _scroll_to_top() -> void:
+	if _file_scroll != null:
+		_file_scroll.scroll_vertical = 0
+
+
+func _on_browser_entry_pressed(entry: Dictionary) -> void:
+	var is_dir: bool = bool(entry.get("is_dir", false))
+	_selected_path = "" if is_dir else str(entry.get("path", ""))
+	_selected_label.text = ("Folder: " if is_dir else "Selected: ") + str(entry.get("name", ""))
+	_open_button.disabled = is_dir
+
+
+func _on_browser_entry_gui_input(event: InputEvent, entry: Dictionary, button: Button) -> void:
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.double_click:
+		if bool(entry.get("is_dir", false)):
+			_open_directory(str(entry.get("path", "")))
+		else:
+			button.button_pressed = true
+			_selected_path = str(entry.get("path", ""))
+			_on_open_pressed()
+
+
+func _on_open_pressed() -> void:
+	if _selected_path == "" or video_node == null:
+		return
+	if video_node.load_media_file(_selected_path):
+		_recents = _media_core.add_recent(_recents, _selected_path, 12)
+		_last_folder = _selected_path.get_base_dir()
+		_save_settings()
+		close_requested.emit()
+	else:
+		_browser_error.text = "This file could not be opened. It may use an unsupported codec."
+
+
+func _show_recents() -> void:
+	_browser_dir = ""
+	_breadcrumb_label.text = "Recents"
+	_browser_error.text = ""
+	_selected_path = ""
+	_selected_label.text = "Select a media file"
+	_open_button.disabled = true
+	_browser_entries.clear()
+	_clear_file_list()
+	var existing: PackedStringArray = PackedStringArray()
+	for path in _recents:
+		if FileAccess.file_exists(path):
+			existing.append(path)
+	var valid: PackedStringArray = _media_core.validate_recents(_recents, existing)
+	_recents = valid
+	for path in valid:
+		var entry := {"name": path.get_file(), "path": path, "is_dir": false, "hidden": false}
+		_browser_entries.append(entry)
+	if _browser_entries.is_empty():
+		_browser_error.text = "No recent media yet. Open a file from a folder."
+		return
+	_render_browser_entries()
+
+
+# ---------------------------------------------------------------------------
+# Snapshot -> UI.
+
+func _preset() -> String:
+	if video_node != null:
+		return video_node._capability_preset()
+	return "desktop_ffmpeg"
+
+
+func _sec_to_str(seconds: float) -> String:
+	var total: int = maxi(0, int(seconds))
+	var hours := int(total / 3600.0)
+	var minutes := int(total / 60.0) % 60
+	var secs := total % 60
+	if hours > 0:
+		return "%d:%02d:%02d" % [hours, minutes, secs]
+	return "%d:%02d" % [minutes, secs]
+
+
+func _process(_delta: float) -> void:
+	if _core == null or video_node == null or not is_visible_in_tree():
+		return
+	_update_from_snapshot()
+
+
+func _update_from_snapshot() -> void:
+	var snap: Dictionary = _core.get_snapshot()
+	var kind: int = int(snap.get("kind", 0))
+	var phase: int = int(snap.get("phase", 0))
+	var has_item: bool = bool(snap.get("has_item", false))
+	var is_video: bool = kind == 1
+	var is_image: bool = kind == 2
+	var duration: float = float(snap.get("duration", 0.0))
+	var position: float = float(snap.get("position", 0.0))
+	var reasons: int = int(snap.get("pause_reasons", 0))
+
+	_updating = true
+	_file_label.text = video_node.current_file if video_node.current_file != "" else "No media"
+	_file_label.tooltip_text = video_node.current_path
+	_badge_label.text = _format_badge(kind, is_video or is_image)
+	_playback_status.text = _status_text(snap, kind, phase, reasons)
+	_playback_status.add_theme_color_override("font_color", DANGER if phase == 5 else (GOLD if phase == 2 else TEXT))
+
+	_loop_button.set_pressed_no_signal(bool(snap.get("loop", true)))
+	_loop_button.text = "Loop: On" if bool(snap.get("loop", true)) else "Loop: Off"
+	_loop_button.disabled = not is_video
+	_autopause_button.set_pressed_no_signal(bool(snap.get("auto_pause_on_presence_loss", true)))
+	_autopause_button.text = "Pause when headset removed: On" if bool(snap.get("auto_pause_on_presence_loss", true)) else "Pause when headset removed: Off"
+	_autopause_button.disabled = not is_video
+	_media_info.text = _media_info_text(snap, kind, duration, bool(snap.get("present", true)))
+
+	# Home tab.
+	var home_snap: Dictionary = _home_core.get_snapshot() if _home_core != null else {}
+	var current_room: int = int(home_snap.get("current_room", -1))
+	var requested_room: int = int(home_snap.get("requested_room", -1))
+	var loading_room: int = int(home_snap.get("loading_room", -1))
+	for i in _seat_buttons.size():
+		_seat_buttons[i].set_pressed_no_signal(i == current_room)
+		_seat_buttons[i].disabled = i == loading_room
+	if loading_room >= 0:
+		_home_status.text = "Loading %s…" % ROOM_LABELS[clampi(loading_room, 0, ROOM_LABELS.size() - 1)]
+	elif requested_room >= 0 and requested_room != current_room:
+		_home_status.text = "Waiting to switch to %s…" % ROOM_LABELS[clampi(requested_room, 0, ROOM_LABELS.size() - 1)]
+	else:
+		_home_status.text = "Current seat: %s" % ROOM_LABELS[clampi(current_room, 0, ROOM_LABELS.size() - 1)] if current_room >= 0 else ""
+
+	# Display tab.
+	var projection: int = video_node.get_projection()
+	var stereo_layout: int = video_node.get_stereo_layout()
+	var stereo: bool = video_node.is_stereo()
+	_auto_button.disabled = not (is_video or is_image)
+	_auto_button.text = "Auto-detect format" if video_node.is_auto_mode() else "Re-run auto-detect"
+	for i in _projection_buttons.size():
+		_projection_buttons[i].set_pressed_no_signal(i == projection)
+		_projection_buttons[i].disabled = not has_item
+	for i in _stereo_buttons.size():
+		var active: bool = (i == 0 and not stereo) or (i == 1 and stereo and stereo_layout == 0) or (i == 2 and stereo and stereo_layout == 1)
+		_stereo_buttons[i].set_pressed_no_signal(active)
+		_stereo_buttons[i].disabled = not has_item
+	_swap_button.set_pressed_no_signal(video_node._is_swapped_eyes())
+	_swap_button.disabled = not stereo
+	_zoom_label.text = "%d%%" % int(round(video_node.get_zoom() * 100.0))
+	var flat: bool = projection == VideoNode.SURFACES.PLANE
+	_zoom_out_button.disabled = not flat or not has_item
+	_zoom_in_button.disabled = not flat or not has_item
+	_zoom_reset_button.disabled = not flat or not has_item
+	_recenter_view_button.disabled = flat or not has_item
+	_recenter_view_button.text = "Recenter Home" if flat else "Recenter View"
+
+	# Audio tab.
+	var volume: float = float(snap.get("volume_percent", 100.0))
+	var muted: bool = bool(snap.get("muted", false))
+	if not _volume_dragging:
+		_volume_slider.set_value_no_signal(volume)
+	_volume_percent_label.text = "Muted" if muted else "%d%%" % int(round(volume))
+	_volume_db_label.text = "—" if muted else ("%0.1f dB" % float(snap.get("gain_db", 0.0)))
+	_mute_button.set_pressed_no_signal(muted)
+	_mute_button.text = "Unmute" if muted else "Mute"
+	_mute_button.disabled = is_image
+	_volume_slider.editable = not is_image
+	_audio_info.text = "Images have no audio track." if is_image else "The level never exceeds 0 dB. Mute remembers the previous level."
+
+	# Footer.
+	_play_button.text = "Pause" if bool(snap.get("transport_playing", false)) else "Play"
+	_play_button.disabled = not is_video
+	_prev_button.disabled = video_node._file_list.size() <= 1
+	_next_button.disabled = video_node._file_list.size() <= 1
+	_skip_back_button.disabled = not is_video or not bool(snap.get("loaded", false)) or phase == 5
+	_skip_forward_button.disabled = not is_video or not bool(snap.get("loaded", false)) or phase == 5
+	_scrub_slider.editable = is_video and duration > 0.0 and bool(snap.get("loaded", false)) and phase != 5
+	if not _scrubbing:
+		_scrub_slider.max_value = maxf(1.0, duration)
+		_scrub_slider.set_value_no_signal(clampf(position, 0.0, maxf(1.0, duration)))
+		_elapsed_label.text = _sec_to_str(position)
+		_duration_label.text = _sec_to_str(duration)
+	else:
+		_elapsed_label.text = _sec_to_str(position)
+	_hint_label.text = "Tap ±30 s; hold to seek further" if _scrubbing or bool(snap.get("seeking", false)) else "Trigger Select · Grip Switch Hand · B Back"
+	_updating = false
+
+
+func _format_badge(kind: int, _has_media: bool) -> String:
+	if kind == 2 or kind == 1:
+		var mode := "Auto" if video_node.is_auto_mode() else "Manual"
+		var projection_name: String = PROJECTION_LABELS[clampi(video_node.get_projection(), 0, PROJECTION_LABELS.size() - 1)]
+		if not video_node.is_stereo():
+			return "%s · %s · Mono" % [mode, projection_name]
+		var layout_name: String = STEREO_LABELS[1 + clampi(video_node.get_stereo_layout(), 0, 1)]
+		return "%s · %s · %s" % [mode, projection_name, layout_name]
+	return "Ready"
+
+
+func _status_text(snap: Dictionary, kind: int, phase: int, reasons: int) -> String:
+	if kind == 0:
+		return "Open media to begin."
+	if kind == 2:
+		return "Image displayed."
+	if bool(snap.get("awaiting_play_gesture", false)):
+		return "Browser blocked autoplay. Press Play to start."
+	match phase:
+		1:
+			return "Loading…"
+		2:
+			return "Playing"
+		4:
+			return "Ended. Press Play to restart."
+		5:
+			var err := str(snap.get("error", "Unable to play this media."))
+			return "Error: %s" % err
+		3:
+			if (reasons & 2) != 0:
+				return "Paused because the headset is off."
+			if (reasons & 1) != 0:
+				return "Paused"
+			if bool(snap.get("desired_playing", false)):
+				return "Waiting to play…"
+			return "Paused"
+	return "Ready"
+
+
+func _media_info_text(snap: Dictionary, kind: int, duration: float, present: bool) -> String:
+	if kind == 0:
+		return ""
+	if kind == 2:
+		return "Images and MPO stereo images are display-only: audio, play, loop and seeking are disabled."
+	var parts: Array[String] = []
+	parts.append("Duration %s" % _sec_to_str(duration))
+	parts.append("Presence: %s" % ("worn" if present else "not worn"))
+	parts.append("Auto-pause %s" % ("on" if bool(snap.get("auto_pause_on_presence_loss", true)) else "off"))
+	return " · ".join(parts)
