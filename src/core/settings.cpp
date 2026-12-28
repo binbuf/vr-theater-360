@@ -168,15 +168,22 @@ std::string serialize_settings(const PlayerSettings& settings) {
     out << "  \"auto_pause_on_presence_loss\": "
         << (settings.auto_pause_on_presence_loss ? "true" : "false") << ",\n";
     out << "  \"last_folder\": \"" << escape_json(settings.last_folder) << "\",\n";
-    out << "  \"recents\": [";
-    for (std::size_t i = 0; i < settings.recents.size(); ++i) {
-        if (i != 0) {
-            out << ", ";
+    const auto write_paths = [&out](const char* key, const std::vector<std::string>& paths) {
+        out << "  \"" << key << "\": [";
+        for (std::size_t i = 0; i < paths.size(); ++i) {
+            if (i != 0) {
+                out << ", ";
+            }
+            out << "\"" << escape_json(paths[i]) << "\"";
         }
-        out << "\"" << escape_json(settings.recents[i]) << "\"";
-    }
-    out << "]\n";
-    out << "}\n";
+        out << "]";
+    };
+    write_paths("recents", settings.recents);
+    out << ",\n";
+    write_paths("favorite_folders", settings.favorite_folders);
+    out << ",\n";
+    write_paths("favorite_media", settings.favorite_media);
+    out << "\n}\n";
     return out.str();
 }
 
@@ -261,7 +268,9 @@ PlayerSettings parse_settings(const std::string& text, bool* ok) {
                 skip_value(text, pos);
                 valid = false;
             }
-        } else if (key == "recents") {
+        } else if (key == "recents" || key == "favorite_folders" || key == "favorite_media") {
+            auto& paths = key == "recents" ? settings.recents :
+                          key == "favorite_folders" ? settings.favorite_folders : settings.favorite_media;
             skip_ws(text, pos);
             if (pos >= text.size() || text[pos] != '[') {
                 skip_value(text, pos);
@@ -285,8 +294,8 @@ PlayerSettings parse_settings(const std::string& text, bool* ok) {
                     valid = false;
                     break;
                 }
-                if (settings.recents.size() < 64) {
-                    settings.recents.push_back(value);
+                if (!value.empty() && (key != "recents" || paths.size() < 64)) {
+                    paths.push_back(value);
                 }
             }
         } else {

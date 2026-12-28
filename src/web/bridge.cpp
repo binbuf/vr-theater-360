@@ -86,6 +86,8 @@ val settings_to_val(const PlayerSettings& settings, bool valid) {
     out.set("auto_pause_on_presence_loss", val(settings.auto_pause_on_presence_loss));
     out.set("last_folder", val(settings.last_folder));
     out.set("recents", string_array_to_val(settings.recents));
+    out.set("favorite_folders", string_array_to_val(settings.favorite_folders));
+    out.set("favorite_media", string_array_to_val(settings.favorite_media));
     return out;
 }
 
@@ -111,6 +113,12 @@ PlayerSettings val_to_settings(const val& dict) {
     }
     if (!dict["recents"].isUndefined()) {
         settings.recents = val_to_string_array(dict["recents"]);
+    }
+    if (!dict["favorite_folders"].isUndefined()) {
+        settings.favorite_folders = val_to_string_array(dict["favorite_folders"]);
+    }
+    if (!dict["favorite_media"].isUndefined()) {
+        settings.favorite_media = val_to_string_array(dict["favorite_media"]);
     }
     return settings;
 }

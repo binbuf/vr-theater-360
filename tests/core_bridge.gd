@@ -137,16 +137,98 @@ func _test_binding_home_media() -> void:
 	settings["volume_percent"] = 55.0
 	settings["muted"] = true
 	settings["recents"] = PackedStringArray(["/m/a.mp4", "/m/b c.mp4"])
+	settings["favorite_media"] = PackedStringArray(["/m/a.mp4"])
+	settings["favorite_folders"] = PackedStringArray(["//nas/shared films"])
 	var encoded: String = media.serialize_settings(settings)
 	var decoded: Dictionary = media.parse_settings(encoded)
 	_check(bool(decoded.get("valid", false)), "binding settings roundtrip valid")
 	_check(is_equal_approx(float(decoded["volume_percent"]), 55.0) and bool(decoded["muted"]), "binding settings roundtrip values")
 	_check(PackedStringArray(decoded["recents"]) == PackedStringArray(["/m/a.mp4", "/m/b c.mp4"]), "binding settings recents")
+	_check(decoded["favorite_folders"] == settings["favorite_folders"] and decoded["favorite_media"] == settings["favorite_media"], "binding settings favorites")
+
+
+func _wait_for_browser(menu: Control) -> void:
+	while not menu.get("_scans").is_empty():
+		await process_frame
+
+
+func _test_browser(menu: Control) -> void:
+	await _wait_for_browser(menu)
+	var side := menu.get("_location_box") as VBoxContainer
+	_check(side != null and side.get_child_count() > 0, "native locations populated")
+	_check(menu.call("_parent_folder", "//server/share") == "", "Up stops at share root")
+	_check(menu.call("_parent_folder", "//server/share/films") == "//server/share", "Up preserves UNC host")
+	_check(menu.call("_parent_folder", "Z:/") == "", "Up stops at mapped drive root")
+	var clip := _ensure_video_fixture()
+	var folder := clip.get_base_dir()
+	var config := folder.path_join("browser-%d.cfg" % Time.get_ticks_usec())
+	menu.set("settings_path", config)
+	menu.call("_set_locations", [
+		{"label": "Cinema", "path": folder, "group": "Network"},
+		{"label": "Alias", "path": folder + "/", "group": "Shortcuts"},
+		{"label": "Unsupported", "path": "smb://host/storage", "group": "Shortcuts"},
+		{"label": "Offline", "path": folder.path_join("missing"), "group": "Shortcuts"},
+	])
+	var buttons: Array[Button] = []
+	for child: Node in side.get_children():
+		if child is Button:
+			buttons.append(child as Button)
+	_check(buttons.size() == 2, "sidebar deduplicates paths and excludes unsupported URI schemes")
+	if buttons.size() != 2:
+		return
+	buttons[1].pressed.emit()
+	await _wait_for_browser(menu)
+	var error := menu.get("_browser_error") as Label
+	_check(error != null and error.text != "", "offline shortcut gives a recoverable error")
+	buttons[1].pressed.emit()
+	buttons[0].pressed.emit()
+	await _wait_for_browser(menu)
+	_check(menu.get("_browser_dir") == folder and error.text == "", "latest click wins over a stale listing")
+	menu.call("_toggle_favorite")
+	menu.call("_on_browser_entry_pressed", {"name": clip.get_file(), "path": clip, "is_dir": false})
+	menu.call("_toggle_favorite")
+	menu.call("_show_favorites")
+	var items: Array = menu.get("_browser_entries")
+	_check(items.size() == 2 and items[0]["path"] == folder and items[1]["path"] == clip, "favorites include folders and media")
+	if items.size() != 2:
+		return
+	menu.call("_on_browser_entry_pressed", items[0])
+	menu.call("_on_open_pressed")
+	await _wait_for_browser(menu)
+	_check(menu.get("_browser_dir") == folder, "Open navigates to the favorite folder")
+	menu.call("_on_browser_entry_pressed", {"name": clip.get_file(), "path": clip, "is_dir": false})
+	menu.call("_on_open_pressed")
+	scene.show_menu()
+	menu.call("_show_history")
+	await _wait_for_browser(menu)
+	items = menu.get("_browser_entries")
+	_check(items.size() == 1 and items[0]["path"] == clip, "History records successful opens")
+	var clear_button := menu.get("_clear_history_button") as Button
+	var dialog := menu.get("_clear_history_dialog") as ConfirmationDialog
+	if clear_button != null and dialog != null:
+		clear_button.pressed.emit()
+		_check(dialog.visible, "clear requires confirmation")
+		menu.call("back")
+		_check(not dialog.visible and menu.get("_recents").size() == 1, "back cancels clear")
+		clear_button.pressed.emit()
+		dialog.confirmed.emit()
+		dialog.hide()
+	await _wait_for_browser(menu)
+	var saved := scene.video_node.media_core.parse_settings(FileAccess.get_file_as_string(config))
+	_check(saved["recents"].is_empty() and saved["last_folder"] == "", "clear persists empty history")
+	_check(saved["favorite_media"].has(clip) and saved["favorite_folders"].has(folder) and FileAccess.file_exists(clip), "clear preserves favorites and media")
+	menu.call("_show_favorites")
+	menu.call("_on_browser_entry_pressed", {"name": clip.get_file(), "path": clip, "is_dir": false})
+	menu.call("_toggle_favorite")
+	_check(menu.get("_favorite_media").is_empty() and menu.get("_browser_entries").size() == 1, "unfavorite updates the view")
+	menu.set("settings_path", "")
+	DirAccess.remove_absolute(config)
 
 
 func _test_video_and_menu() -> void:
 	var packed := load("res://scenes/root.tscn") as PackedScene
 	scene = packed.instantiate() as Root
+	scene.get_node("MenuView/SubViewport/Menu").set("settings_path", "")
 	root.add_child(scene)
 	await process_frame
 	await process_frame
@@ -162,6 +244,7 @@ func _test_video_and_menu() -> void:
 	menu.call("_show_tab", 4)
 	await process_frame
 	_check(int(menu.get("_active_tab")) == 4, "files tab opens")
+	await _test_browser(menu)
 	menu.call("back")
 	_check(int(menu.get("_active_tab")) == 0 and scene.is_menu_open(), "back leaves Files before closing menu")
 	menu.call("back")

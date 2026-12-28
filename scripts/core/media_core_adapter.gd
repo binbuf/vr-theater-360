@@ -47,6 +47,13 @@ func detect_format(filename: String, frame: Image = null) -> Dictionary:
 	return result if result is Dictionary else {}
 
 
+func desktop_locations() -> Array:
+	if _native == null:
+		return []
+	var result: Variant = _native.call("desktop_locations")
+	return result if result is Array else []
+
+
 func get_capabilities(preset: String) -> Dictionary:
 	var result: Variant = _call("get_capabilities", [preset])
 	return result if result is Dictionary else {"video_exts": PackedStringArray(), "image_exts": PackedStringArray()}
@@ -99,12 +106,17 @@ func choose_input_profile(capabilities: Dictionary) -> int:
 	return int(result) if result != null else 0
 
 
+static func _settings_paths(settings: Dictionary) -> Dictionary:
+	for key: String in ["recents", "favorite_folders", "favorite_media"]:
+		if settings.get(key) is Array:
+			settings[key] = PackedStringArray(settings[key])
+	return settings
+
+
 func default_settings() -> Dictionary:
 	var result: Variant = _call("default_settings", [])
 	if result is Dictionary:
-		if result.get("recents", null) is Array:
-			result["recents"] = PackedStringArray(result["recents"])
-		return result
+		return _settings_paths(result)
 	return {
 		"version": 1,
 		"volume_percent": 100.0,
@@ -113,6 +125,8 @@ func default_settings() -> Dictionary:
 		"auto_pause_on_presence_loss": true,
 		"last_folder": "",
 		"recents": PackedStringArray(),
+		"favorite_folders": PackedStringArray(),
+		"favorite_media": PackedStringArray(),
 	}
 
 
@@ -124,9 +138,7 @@ func serialize_settings(settings: Dictionary) -> String:
 func parse_settings(text: String) -> Dictionary:
 	var result: Variant = _call("parse_settings", [text])
 	if result is Dictionary:
-		if result.get("recents", null) is Array:
-			result["recents"] = PackedStringArray(result["recents"])
-		return result
+		return _settings_paths(result)
 	return {"valid": false}
 
 

@@ -24,7 +24,7 @@ const PROJECTION_LABELS: Array[String] = ["Flat", "180°", "360°", "360° EAC"]
 const STEREO_LABELS: Array[String] = ["Mono", "SBS", "TB"]
 const TAB_LABELS: Array[String] = ["Playback", "Home", "Display", "Audio", "Files"]
 
-const SETTINGS_PATH := "user://player_settings.cfg"
+var settings_path: String = "user://player_settings.cfg"
 
 @export var video_node: VideoNode = null
 
@@ -82,9 +82,11 @@ var _elapsed_label: Label
 var _duration_label: Label
 var _hint_label: Label
 # Files
-var _location_buttons: Array[Button] = []
-var _location_paths: Array[String] = []
-var _location_labels: Array[String] = []
+const BrowserScan := preload("res://scripts/core/browser_scan.gd")
+var _location_box: VBoxContainer
+var _scans: Array[BrowserScan] = []
+var _locations: BrowserScan
+var _listing: BrowserScan
 var _breadcrumb_label: Label
 var _up_button: Button
 var _file_list_box: VBoxContainer
@@ -94,6 +96,13 @@ var _open_button: Button
 var _browser_error: Label
 var _browser_entries: Array[Dictionary] = []
 var _selected_path: String = ""
+var _selected_folder: bool = false
+var _browser_kind: BrowserScan.Kind = BrowserScan.Kind.FOLDER
+var _favorite_button: Button
+var _clear_history_button: Button
+var _clear_history_dialog: ConfirmationDialog
+var _favorite_folders := PackedStringArray()
+var _favorite_media := PackedStringArray()
 var _browser_dir: String = ""
 var _recents: PackedStringArray = PackedStringArray()
 var _last_folder: String = ""
@@ -123,6 +132,7 @@ func bind(video: VideoNode, home: Node = null) -> void:
 	if _core != null and not _initialized:
 		_initialized = true
 		_load_settings()
+		video_node.media_loaded.connect(_record_history)
 
 
 func _style(bg: Color, radius: int = 16, border: Color = Color(1, 1, 1, 0.08)) -> StyleBoxFlat:
@@ -217,6 +227,13 @@ func _build_ui() -> void:
 	_exit_dialog.handle_input_locally = false
 	_exit_dialog.confirmed.connect(func() -> void: exit_requested.emit())
 	add_child(_exit_dialog)
+	_clear_history_dialog = ConfirmationDialog.new()
+	_clear_history_dialog.title = "Clear history?"
+	_clear_history_dialog.dialog_text = "Forget all recently opened media and the last folder?\nYour favorites and files will stay unchanged."
+	_clear_history_dialog.ok_button_text = "Clear history"
+	_clear_history_dialog.handle_input_locally = false
+	_clear_history_dialog.confirmed.connect(_clear_history)
+	add_child(_clear_history_dialog)
 
 
 func _build_header(parent: VBoxContainer) -> void:
@@ -445,31 +462,32 @@ func _build_files_page(page: VBoxContainer) -> void:
 	page.add_child(row)
 
 	var side_scroll := ScrollContainer.new()
-	side_scroll.custom_minimum_size = Vector2(250, 0)
+	side_scroll.custom_minimum_size = Vector2(292, 0)
+	side_scroll.follow_focus = true
 	side_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	row.add_child(side_scroll)
 	var side := VBoxContainer.new()
+	side.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	side.add_theme_constant_override("separation", 8)
 	side_scroll.add_child(side)
 	if CoreBridge.is_web():
 		_pick_button = _button("Add file", Vector2(220, 72))
 		_pick_button.pressed.connect(_pick_web_file)
 		side.add_child(_pick_button)
-	var recents_button := _button("Recents", Vector2(220, 56))
-	recents_button.add_theme_font_size_override("font_size", 24)
-	recents_button.pressed.connect(func() -> void: _show_recents())
-	side.add_child(recents_button)
-	var locations := _discover_locations()
-	for entry in locations:
-		var label: String = entry["label"]
-		var path: String = entry["path"]
-		_location_labels.append(label)
-		_location_paths.append(path)
-		var button := _button(label, Vector2(220, 56))
-		button.add_theme_font_size_override("font_size", 24)
-		button.pressed.connect(_open_location.bind(_location_paths.size() - 1))
-		side.add_child(button)
-		_location_buttons.append(button)
+	var favorites := _button("Favorites", Vector2(220, 72))
+	favorites.add_theme_font_size_override("font_size", 24)
+	favorites.pressed.connect(_show_favorites)
+	side.add_child(favorites)
+	var history := _button("History", Vector2(220, 72))
+	history.add_theme_font_size_override("font_size", 24)
+	history.pressed.connect(_show_history)
+	side.add_child(history)
+	_location_box = VBoxContainer.new()
+	_location_box.add_theme_constant_override("separation", 8)
+	side.add_child(_location_box)
+	if CoreBridge.is_web():
+		DirAccess.make_dir_recursive_absolute(WEB_MEDIA)
+		_set_locations([{"label": "This session", "path": WEB_MEDIA}])
 
 	var main := VBoxContainer.new()
 	main.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -479,7 +497,7 @@ func _build_files_page(page: VBoxContainer) -> void:
 	var crumb_row := HBoxContainer.new()
 	crumb_row.add_theme_constant_override("separation", 10)
 	main.add_child(crumb_row)
-	_up_button = _button("Up", Vector2(90, 64))
+	_up_button = _button("Up", Vector2(90, 72))
 	_up_button.visible = not CoreBridge.is_web()
 	_up_button.pressed.connect(_on_up_pressed)
 	crumb_row.add_child(_up_button)
@@ -488,6 +506,16 @@ func _build_files_page(page: VBoxContainer) -> void:
 	_breadcrumb_label.clip_text = true
 	_breadcrumb_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	crumb_row.add_child(_breadcrumb_label)
+	_clear_history_button = _button("Clear history", Vector2(190, 72))
+	_clear_history_button.add_theme_font_size_override("font_size", 24)
+	_clear_history_button.pressed.connect(func() -> void: _clear_history_dialog.popup_centered(Vector2i(680, 260)))
+	_clear_history_button.visible = false
+	crumb_row.add_child(_clear_history_button)
+	if OS.get_name() in ["Windows", "macOS", "Linux"]:
+		var refresh := _button("Refresh", Vector2(140, 72))
+		refresh.add_theme_font_size_override("font_size", 24)
+		refresh.pressed.connect(_refresh_browser)
+		crumb_row.add_child(refresh)
 
 	_file_scroll = ScrollContainer.new()
 	_file_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -506,6 +534,10 @@ func _build_files_page(page: VBoxContainer) -> void:
 	_selected_label.clip_text = true
 	_selected_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	action_row.add_child(_selected_label)
+	_favorite_button = _button("Favorite", Vector2(180, 72))
+	_favorite_button.add_theme_font_size_override("font_size", 24)
+	_favorite_button.pressed.connect(_toggle_favorite)
+	action_row.add_child(_favorite_button)
 	_open_button = _button("Open", Vector2(140, 72))
 	_open_button.disabled = true
 	_open_button.pressed.connect(_on_open_pressed)
@@ -573,63 +605,90 @@ func _build_footer(parent: VBoxContainer) -> void:
 	box.add_child(_hint_label)
 
 
-func _discover_locations() -> Array[Dictionary]:
-	var out: Array[Dictionary] = []
-	if CoreBridge.is_web():
-		DirAccess.make_dir_recursive_absolute(WEB_MEDIA)
-		out.append({"label": "This session", "path": WEB_MEDIA})
-		return out
-	var seen: Dictionary = {}
-	var candidates: Array[Dictionary] = [
-		{"label": "Desktop", "dir": OS.SYSTEM_DIR_DESKTOP},
-		{"label": "Documents", "dir": OS.SYSTEM_DIR_DOCUMENTS},
-		{"label": "Downloads", "dir": OS.SYSTEM_DIR_DOWNLOADS},
-		{"label": "Videos", "dir": OS.SYSTEM_DIR_MOVIES},
-		{"label": "Pictures", "dir": OS.SYSTEM_DIR_PICTURES},
-		{"label": "DCIM", "dir": OS.SYSTEM_DIR_DCIM},
-	]
-	for candidate in candidates:
-		var path := OS.get_system_dir(int(candidate["dir"]))
-		if path != "" and DirAccess.dir_exists_absolute(path) and not seen.has(path):
-			seen[path] = true
-			out.append({"label": str(candidate["label"]), "path": path})
-	var home_path := OS.get_environment("USERPROFILE")
-	if home_path == "":
-		home_path = OS.get_environment("HOME")
-	if home_path == "":
-		home_path = OS.get_system_dir(OS.SYSTEM_DIR_DOCUMENTS).get_base_dir()
-	if home_path != "" and DirAccess.dir_exists_absolute(home_path) and not seen.has(home_path):
-		out.append({"label": "Home", "path": home_path})
-	return out
+func _set_locations(locations: Array) -> void:
+	for child: Node in _location_box.get_children():
+		_location_box.remove_child(child)
+		child.queue_free()
+	var seen: Dictionary[String, bool] = {}
+	var groups: Dictionary[String, Array] = {"Network": [], "Folders": [], "Shortcuts": [], "Drives": []}
+	for entry: Dictionary in locations:
+		var path: String = str(entry["path"])
+		if OS.get_name() == "Windows":
+			path = path.replace("\\", "/")
+		if not path.is_absolute_path() or "://" in path:
+			continue
+		path = path.simplify_path()
+		var key := _path_key(path)
+		if seen.has(key):
+			continue
+		seen[key] = true
+		var label: String = str(entry["label"]).strip_edges()
+		if label == "":
+			label = path.get_file() if path.get_file() != "" else path
+		var group: String = str(entry.get("group", "Folders"))
+		groups[group].append({"path": path, "label": label})
+	for group: String in groups:
+		if groups[group].is_empty():
+			continue
+		if not CoreBridge.is_web():
+			_location_box.add_child(_label(group, 22, GOLD))
+		for entry: Dictionary in groups[group]:
+			var button := _button(entry["label"], Vector2(220, 72))
+			button.add_theme_font_size_override("font_size", 24)
+			button.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			button.clip_text = true
+			button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+			button.tooltip_text = entry["path"]
+			button.pressed.connect(_open_directory.bind(entry["path"]))
+			_location_box.add_child(button)
+
+
+func _refresh_locations() -> void:
+	if CoreBridge.is_web() or _locations != null:
+		return
+	_locations = BrowserScan.new()
+	_locations.kind = BrowserScan.Kind.LOCATIONS
+	_start_scan(_locations, _locations.discover.bind(_media_core))
+
+
+func _refresh_browser() -> void:
+	_refresh_locations()
+	match _browser_kind:
+		BrowserScan.Kind.HISTORY:
+			_show_history()
+		BrowserScan.Kind.FAVORITES:
+			_show_favorites()
+		_:
+			_open_directory(_browser_dir)
 
 
 func _show_tab(index: int) -> void:
 	_active_tab = clampi(index, 0, _pages.size() - 1)
-	for i in _pages.size():
+	for i: int in _pages.size():
 		_pages[i].visible = i == _active_tab
-	for i in _tab_buttons.size():
+	for i: int in _tab_buttons.size():
 		_tab_buttons[i].set_pressed_no_signal(i == _active_tab)
-	# The Files tab uses the footer space for the browser list; transport
-	# returns as soon as the user leaves Files or opens media.
 	if _footer_panel != null:
 		_footer_panel.visible = _active_tab != 4
-	if _active_tab == 4 and _browser_entries.is_empty() and _browser_dir == "":
-		if CoreBridge.is_web():
-			_open_directory(WEB_MEDIA)
-			return
-		var start := _last_folder if _last_folder != "" and DirAccess.dir_exists_absolute(_last_folder) else ""
-		if start == "":
-			for entry in _discover_locations():
-				if str(entry["label"]) == "Videos":
-					start = str(entry["path"])
-					break
-		if start != "":
-			_open_directory(start)
-		else:
-			_show_recents()
+	if _active_tab != 4:
+		return
+	_refresh_locations()
+	if _listing != null or _browser_kind != BrowserScan.Kind.FOLDER or _browser_dir != "":
+		return
+	if CoreBridge.is_web():
+		_open_directory(WEB_MEDIA)
+		return
+	var start := _last_folder if _last_folder != "" else OS.get_system_dir(OS.SYSTEM_DIR_MOVIES)
+	if start != "":
+		_open_directory(start)
+	else:
+		_show_history()
 
 
 func back() -> bool:
+	if _clear_history_dialog.visible:
+		_clear_history_dialog.hide()
+		return true
 	if _exit_dialog != null and _exit_dialog.visible:
 		_exit_dialog.hide()
 		return true
@@ -649,7 +708,7 @@ func open_files_tab() -> void:
 
 
 func is_dialog_open() -> bool:
-	return _exit_dialog != null and _exit_dialog.visible
+	return _exit_dialog.visible or _clear_history_dialog.visible
 
 
 func set_input_hint(text: String) -> void:
@@ -666,13 +725,15 @@ func _load_settings() -> void:
 	_settings_loaded = true
 	var defaults: Dictionary = _media_core.default_settings()
 	var settings: Dictionary = defaults
-	if not CoreBridge.is_web() and FileAccess.file_exists(SETTINGS_PATH):
-		var file := FileAccess.open(SETTINGS_PATH, FileAccess.READ)
+	if not CoreBridge.is_web() and settings_path != "" and FileAccess.file_exists(settings_path):
+		var file := FileAccess.open(settings_path, FileAccess.READ)
 		if file != null:
 			var parsed: Dictionary = _media_core.parse_settings(file.get_as_text())
 			if bool(parsed.get("valid", false)):
 				settings = parsed
 	_recents = PackedStringArray(settings.get("recents", PackedStringArray()))
+	_favorite_folders = PackedStringArray(settings.get("favorite_folders", PackedStringArray()))
+	_favorite_media = PackedStringArray(settings.get("favorite_media", PackedStringArray()))
 	_last_folder = str(settings.get("last_folder", ""))
 	if video_node != null:
 		video_node.is_loop = bool(settings.get("loop", true))
@@ -684,7 +745,7 @@ func _load_settings() -> void:
 
 
 func _save_settings() -> void:
-	if CoreBridge.is_web():
+	if CoreBridge.is_web() or settings_path == "":
 		return
 	if _media_core == null or video_node == null:
 		return
@@ -697,10 +758,14 @@ func _save_settings() -> void:
 	settings["auto_pause_on_presence_loss"] = bool(snap.get("auto_pause_on_presence_loss", true))
 	settings["last_folder"] = _last_folder
 	settings["recents"] = _recents
-	var file := FileAccess.open(SETTINGS_PATH, FileAccess.WRITE)
+	settings["favorite_folders"] = _favorite_folders
+	settings["favorite_media"] = _favorite_media
+	var file := FileAccess.open(settings_path, FileAccess.WRITE)
 	if file != null:
 		file.store_string(_media_core.serialize_settings(settings))
 		file.close()
+	else:
+		_browser_error.text = "Could not save changes to player settings."
 
 
 # ---------------------------------------------------------------------------
@@ -873,61 +938,187 @@ func _receive_web_file(args: Array) -> void:
 	_on_open_pressed()
 
 
-func _open_location(index: int) -> void:
-	if index >= 0 and index < _location_paths.size():
-		_open_directory(_location_paths[index])
+func _parent_folder(path: String) -> String:
+	if path.is_empty():
+		return ""
+	# A UNC host without a share is not a browsable filesystem directory.
+	if path.begins_with("//") and path.trim_prefix("//").count("/") < 2:
+		return ""
+	var parent := path.get_base_dir().simplify_path()
+	return "" if parent == path else parent
 
 
 func _on_up_pressed() -> void:
-	if _browser_dir == "":
-		return
-	var parent := _browser_dir.get_base_dir()
-	if parent != "" and parent != _browser_dir and DirAccess.dir_exists_absolute(parent):
+	var parent := _parent_folder(_browser_dir)
+	if parent != "":
 		_open_directory(parent)
 
 
+func _start_scan(scan: BrowserScan, work: Callable) -> void:
+	if CoreBridge.is_web():
+		work.call()
+		_finish_scan(scan)
+		return
+	scan.task_id = WorkerThreadPool.add_task(work)
+	_scans.append(scan)
+
+
+func _poll_scans() -> void:
+	for i: int in range(_scans.size() - 1, -1, -1):
+		var scan := _scans[i]
+		if WorkerThreadPool.is_task_completed(scan.task_id):
+			WorkerThreadPool.wait_for_task_completion(scan.task_id)
+			_scans.remove_at(i)
+			_finish_scan(scan)
+
+
+func _exit_tree() -> void:
+	for scan: BrowserScan in _scans:
+		scan.cancel()
+	for scan: BrowserScan in _scans:
+		WorkerThreadPool.wait_for_task_completion(scan.task_id)
+	_scans.clear()
+
+
 func _open_directory(path: String) -> void:
+	_begin_listing(BrowserScan.Kind.FOLDER, path)
+	_start_scan(_listing, _listing.list_folder.bind(_media_core, _preset()))
+
+
+func _show_history() -> void:
+	_begin_listing(BrowserScan.Kind.HISTORY)
+	_start_scan(_listing, _listing.list_recents.bind(_media_core, _recents.duplicate()))
+
+
+func _record_history() -> void:
+	var path := video_node.current_path
+	if path == "":
+		return
+	_recents = _media_core.add_recent(_recents, path, 64)
+	_last_folder = path.get_base_dir().simplify_path()
+	_save_settings()
+	if _browser_kind == BrowserScan.Kind.HISTORY:
+		_show_history()
+
+
+func _clear_history() -> void:
+	_recents.clear()
+	_last_folder = ""
+	_show_history()
+	_save_settings()
+
+
+func _show_favorites() -> void:
+	_begin_listing(BrowserScan.Kind.FAVORITES)
+	# Keep offline paths removable without contacting any network devices.
+	for folder: String in _favorite_folders:
+		var name := folder.get_file() if folder.get_file() != "" else folder
+		_listing.entries.append({"name": name, "path": folder, "is_dir": true})
+	for path: String in _favorite_media:
+		_listing.entries.append({"name": path.get_file(), "path": path, "is_dir": false})
+	_finish_scan(_listing)
+
+
+func _path_key(path: String) -> String:
+	return path.to_lower() if OS.get_name() == "Windows" else path
+
+
+func _favorite_index(saved: PackedStringArray, path: String) -> int:
+	var key := _path_key(path)
+	for i: int in saved.size():
+		if _path_key(saved[i]) == key:
+			return i
+	return -1
+
+
+func _update_favorite_button() -> void:
+	var folder := _selected_folder or _selected_path == ""
+	var path := _browser_dir if _selected_path == "" else _selected_path
+	var saved := _favorite_folders if folder else _favorite_media
+	_favorite_button.disabled = path == "" or _listing != null or (folder and CoreBridge.is_web())
+	_favorite_button.text = "Unfavorite" if _favorite_index(saved, path) >= 0 else "Favorite"
+	if _selected_path == "" and path != "" and not CoreBridge.is_web():
+		_favorite_button.text += " folder"
+
+
+func _toggle_favorite() -> void:
+	if _favorite_button.disabled:
+		return
+	var folder := _selected_folder or _selected_path == ""
+	var path := _browser_dir if _selected_path == "" else _selected_path
+	var saved := _favorite_folders if folder else _favorite_media
+	var index := _favorite_index(saved, path)
+	if index >= 0:
+		saved.remove_at(index)
+	else:
+		saved.append(path)
+	if _browser_kind == BrowserScan.Kind.FAVORITES:
+		_show_favorites()
+	else:
+		_update_favorite_button()
+	_save_settings()
+
+
+func _begin_listing(kind: BrowserScan.Kind, path: String = "") -> void:
+	if _listing != null:
+		_listing.cancel()
+	_listing = BrowserScan.new()
+	_listing.path = path
+	_listing.kind = kind
+	_browser_kind = kind
+	_browser_dir = path
+	_breadcrumb_label.text = "This session" if CoreBridge.is_web() else path
+	if kind == BrowserScan.Kind.HISTORY:
+		_breadcrumb_label.text = "History"
+	elif kind == BrowserScan.Kind.FAVORITES:
+		_breadcrumb_label.text = "Favorites"
+	_clear_history_button.visible = kind == BrowserScan.Kind.HISTORY
+	_clear_history_button.disabled = _recents.is_empty() and _last_folder == ""
+	_breadcrumb_label.tooltip_text = _breadcrumb_label.text
+	_up_button.disabled = _parent_folder(path) == ""
 	_browser_error.text = ""
 	_selected_path = ""
-	_selected_label.text = "Select a media file"
+	_selected_folder = false
+	_update_favorite_button()
+	_selected_label.tooltip_text = ""
+	_selected_label.text = "Loading…"
 	_open_button.disabled = true
 	_browser_entries.clear()
 	_clear_file_list()
-	var dir := DirAccess.open(path)
-	if dir == null:
-		_browser_error.text = "This folder cannot be read. Check permission and try again."
+
+
+func _finish_scan(scan: BrowserScan) -> void:
+	if scan == _locations:
+		_locations = null
+		_set_locations(scan.entries)
 		return
-	_browser_dir = path
-	_last_folder = path
-	_breadcrumb_label.text = "This session" if CoreBridge.is_web() else path
-	var raw_entries: Array = []
-	dir.list_dir_begin()
-	var name := dir.get_next()
-	while name != "":
-		if name != "." and name != "..":
-			raw_entries.append({
-				"name": name,
-				"path": path.path_join(name),
-				"is_dir": dir.current_is_dir(),
-				"hidden": name.begins_with("."),
-			})
-		name = dir.get_next()
-	dir.list_dir_end()
-	var filtered: Array = _media_core.filter_entries(raw_entries, _preset(), false)
-	var max_rows := 300
-	for i in mini(filtered.size(), max_rows):
-		var entry: Dictionary = filtered[i]
-		_browser_entries.append(entry)
-	if filtered.size() > max_rows:
-		var note := _label("Showing the first %d entries. Open a more specific folder to narrow the list." % max_rows, 22, MUTED)
-		_file_list_box.add_child(note)
+	# A slow network request can finish after the user has navigated away.
+	if scan != _listing:
+		return
+	_listing = null
+	_selected_label.text = "Select a folder or file"
+	if scan.kind == BrowserScan.Kind.FOLDER:
+		if not scan.readable:
+			_browser_error.text = "Cannot read this folder. Check access or reconnect the drive and try again."
+			return
+		_last_folder = scan.path
+	_update_favorite_button()
+	var max_rows := 300 if scan.kind == BrowserScan.Kind.FOLDER else scan.entries.size()
+	for i: int in mini(scan.entries.size(), max_rows):
+		_browser_entries.append(scan.entries[i])
 	if _browser_entries.is_empty():
-		if CoreBridge.is_web():
+		if scan.kind == BrowserScan.Kind.HISTORY:
+			_selected_label.text = "No history yet." if _recents.is_empty() else "Recent media is currently unavailable."
+		elif scan.kind == BrowserScan.Kind.FAVORITES:
+			_selected_label.text = "Select an item and choose Favorite."
+		elif CoreBridge.is_web():
 			_selected_label.text = "Add a local image or OGV. Files stay in this tab."
 		else:
 			_browser_error.text = "No playable media or subfolders in this folder."
 		return
 	_render_browser_entries()
+	if scan.entries.size() > max_rows:
+		_selected_label.text = "Showing the first %d entries" % max_rows
 
 
 func _clear_file_list() -> void:
@@ -937,14 +1128,19 @@ func _clear_file_list() -> void:
 
 func _render_browser_entries() -> void:
 	_clear_file_list()
-	for entry in _browser_entries:
+	var selection := ButtonGroup.new()
+	for entry: Dictionary in _browser_entries:
 		var button := _button("", Vector2(200, 72), true)
+		button.button_group = selection
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		button.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		button.clip_text = true
 		button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		var is_dir: bool = bool(entry.get("is_dir", false))
 		button.text = ("Folder  " if is_dir else "") + str(entry.get("name", ""))
+		button.tooltip_text = str(entry["path"])
+		if _browser_kind != BrowserScan.Kind.FOLDER:
+			button.text += "   ·   " + button.tooltip_text.get_base_dir()
 		button.add_theme_font_size_override("font_size", 26)
 		button.pressed.connect(_on_browser_entry_pressed.bind(entry))
 		button.gui_input.connect(_on_browser_entry_gui_input.bind(entry, button))
@@ -958,56 +1154,30 @@ func _scroll_to_top() -> void:
 
 
 func _on_browser_entry_pressed(entry: Dictionary) -> void:
-	var is_dir: bool = bool(entry.get("is_dir", false))
-	_selected_path = "" if is_dir else str(entry.get("path", ""))
-	_selected_label.text = ("Folder: " if is_dir else "Selected: ") + str(entry.get("name", ""))
-	_open_button.disabled = is_dir
+	_selected_folder = bool(entry.get("is_dir", false))
+	_selected_path = str(entry["path"])
+	_selected_label.text = ("Folder: " if _selected_folder else "Selected: ") + str(entry["name"])
+	_selected_label.tooltip_text = _selected_path
+	_open_button.disabled = false
+	_update_favorite_button()
 
 
 func _on_browser_entry_gui_input(event: InputEvent, entry: Dictionary, button: Button) -> void:
-	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.double_click:
-		if bool(entry.get("is_dir", false)):
-			_open_directory(str(entry.get("path", "")))
-		else:
-			button.button_pressed = true
-			_selected_path = str(entry.get("path", ""))
-			_on_open_pressed()
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed and event.double_click:
+		button.button_pressed = true
+		_on_browser_entry_pressed(entry)
+		_on_open_pressed()
 
 
 func _on_open_pressed() -> void:
 	if _selected_path == "" or video_node == null:
 		return
-	if video_node.load_media_file(_selected_path):
-		_recents = _media_core.add_recent(_recents, _selected_path, 12)
-		_last_folder = _selected_path.get_base_dir()
-		_save_settings()
+	if _selected_folder:
+		_open_directory(_selected_path)
+	elif video_node.load_media_file(_selected_path):
 		close_requested.emit()
 	else:
-		_browser_error.text = "This file could not be opened. It may use an unsupported codec."
-
-
-func _show_recents() -> void:
-	_browser_dir = ""
-	_breadcrumb_label.text = "Recents"
-	_browser_error.text = ""
-	_selected_path = ""
-	_selected_label.text = "Select a media file"
-	_open_button.disabled = true
-	_browser_entries.clear()
-	_clear_file_list()
-	var existing: PackedStringArray = PackedStringArray()
-	for path in _recents:
-		if FileAccess.file_exists(path):
-			existing.append(path)
-	var valid: PackedStringArray = _media_core.validate_recents(_recents, existing)
-	_recents = valid
-	for path in valid:
-		var entry := {"name": path.get_file(), "path": path, "is_dir": false, "hidden": false}
-		_browser_entries.append(entry)
-	if _browser_entries.is_empty():
-		_browser_error.text = "No recent media yet. Open a file from a folder."
-		return
-	_render_browser_entries()
+		_browser_error.text = "Cannot open this file. Check access, the drive connection, or the media format."
 
 
 # ---------------------------------------------------------------------------
@@ -1030,6 +1200,8 @@ func _sec_to_str(seconds: float) -> String:
 
 
 func _process(_delta: float) -> void:
+	if not _scans.is_empty():
+		_poll_scans()
 	if _core == null or video_node == null or not is_visible_in_tree():
 		return
 	_update_from_snapshot()

@@ -1,0 +1,76 @@
+extends RefCounted
+
+## Each scan owns its results until the menu joins its worker task.
+## No scene nodes or UI callbacks are touched by the worker.
+enum Kind { LOCATIONS, FOLDER, HISTORY, FAVORITES }
+
+var task_id: int = -1
+var kind: Kind
+var path: String
+var entries: Array = []
+var readable: bool = false
+var _cancel: Semaphore = Semaphore.new()
+
+
+func cancel() -> void:
+	_cancel.post()
+
+
+func discover(media: MediaCoreAdapter) -> void:
+	var candidates: Dictionary[String, int] = {
+		"Desktop": OS.SYSTEM_DIR_DESKTOP,
+		"Documents": OS.SYSTEM_DIR_DOCUMENTS,
+		"Downloads": OS.SYSTEM_DIR_DOWNLOADS,
+		"Videos": OS.SYSTEM_DIR_MOVIES,
+		"Pictures": OS.SYSTEM_DIR_PICTURES,
+		"DCIM": OS.SYSTEM_DIR_DCIM,
+	}
+	for label: String in candidates:
+		if _cancel.try_wait():
+			return
+		var folder := OS.get_system_dir(candidates[label])
+		if folder != "" and DirAccess.dir_exists_absolute(folder):
+			entries.append({"label": label, "path": folder})
+	var home := OS.get_environment("USERPROFILE")
+	if home == "":
+		home = OS.get_environment("HOME")
+	if home == "":
+		home = OS.get_system_dir(OS.SYSTEM_DIR_DOCUMENTS).get_base_dir()
+	if home != "" and DirAccess.dir_exists_absolute(home):
+		entries.append({"label": "Home", "path": home})
+	if OS.get_name() in ["Windows", "macOS", "Linux"] and not _cancel.try_wait():
+		entries.append_array(media.desktop_locations())
+
+
+func list_folder(media: MediaCoreAdapter, preset: String) -> void:
+	if _cancel.try_wait():
+		return
+	var dir := DirAccess.open(path)
+	if dir == null or dir.list_dir_begin() != OK:
+		return
+	readable = true
+	var raw: Array[Dictionary] = []
+	var name := dir.get_next()
+	while name != "":
+		if _cancel.try_wait():
+			dir.list_dir_end()
+			return
+		if name != "." and name != "..":
+			raw.append({
+				"name": name, "path": path.path_join(name),
+				"is_dir": dir.current_is_dir(), "hidden": name.begins_with("."),
+			})
+		name = dir.get_next()
+	dir.list_dir_end()
+	entries = media.filter_entries(raw, preset, false)
+
+
+func list_recents(media: MediaCoreAdapter, recents: PackedStringArray) -> void:
+	var existing := PackedStringArray()
+	for item: String in recents:
+		if _cancel.try_wait():
+			return
+		if FileAccess.file_exists(item):
+			existing.append(item)
+	for item: String in media.validate_recents(recents, existing):
+		entries.append({"name": item.get_file(), "path": item, "is_dir": false, "hidden": false})

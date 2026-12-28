@@ -24,6 +24,10 @@ else:
 
 env.Replace(SHLIBPREFIX="lib" if env["platform"] == "android" else "")
 sources = Glob("*.cpp") + Glob("../core/*.cpp")
+if env["platform"] == "windows":
+    env.Append(LIBS=["shell32", "ole32", "uuid", "mpr"])
+elif env["platform"] == "macos":
+    env.Append(FRAMEWORKS=["CoreFoundation"])
 target = "../../addons/vrplayer_core/bin/vrplayer_core{}{}".format(env["suffix"], env["SHLIBSUFFIX"])
 library = env.SharedLibrary(target=target, source=sources)
 Default(library)

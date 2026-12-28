@@ -74,6 +74,7 @@ func _test_aim_pointer() -> void:
 func _run() -> void:
 	var packed := load("res://scenes/root.tscn") as PackedScene
 	scene = packed.instantiate() as Root
+	scene.get_node("MenuView/SubViewport/Menu").set("settings_path", "")
 	root.add_child(scene)
 	await process_frame
 	_check(scene.landing.visible and not scene.is_menu_open(), "Landing controls missing")

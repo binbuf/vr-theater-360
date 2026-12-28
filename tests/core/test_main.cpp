@@ -734,6 +734,21 @@ void test_media_input_settings() {
     settings.last_folder = "C:\\Users\\dan\\Videos";
     settings.recents = {"/m/a.mp4", "C:\\clip \"quoted\"\\b.mp4"};
     const std::string encoded = serialize_settings(settings);
+    bool legacy_ok = false;
+    const auto legacy = parse_settings(R"({"version":1,"recents":["/old.ogv"]})", &legacy_ok);
+    expect(legacy_ok && legacy.recents.size() == 1 && legacy.favorite_folders.empty() &&
+           legacy.favorite_media.empty(), "previous settings keep history without requiring favorites");
+    settings.favorite_folders = {"//nas/Family Movies", "Z:/"};
+    settings.favorite_media = {"/m/a.mp4", "C:\\video\\a b.ogv"};
+    const auto with_favorites = parse_settings(serialize_settings(settings));
+    expect(with_favorites.favorite_folders == settings.favorite_folders &&
+           with_favorites.favorite_media == settings.favorite_media, "favorite folders and media roundtrip");
+    auto cleared = with_favorites;
+    cleared.recents.clear();
+    cleared.last_folder.clear();
+    const auto saved = parse_settings(serialize_settings(cleared));
+    expect(saved.recents.empty() && saved.last_folder.empty() && saved.favorite_folders == settings.favorite_folders &&
+           saved.favorite_media == settings.favorite_media, "history clearing preserves favorites");
     bool ok = false;
     const PlayerSettings decoded = parse_settings(encoded, &ok);
     expect(ok, "settings parse ok");

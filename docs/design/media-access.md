@@ -4,13 +4,27 @@ Accepted design; M1 native implementation in progress. The original player used 
 
 **Implementation status (2026-12-28)**
 
-Native builds use an in-panel filesystem browser with common folders, Recents, Up and breadcrumb navigation. GDScript enumerates files. The C++ core owns filtering, folders-first natural sorting, playlist order, recents validation, capability presets, projection detection and settings serialization. The optional native FFmpeg addon provides additional container and codec support when installed.
+Native builds use the in-panel Files browser. GDScript collects directory entries, and the C++ core handles media filtering, folders-first natural sorting, playlist order, history validation, capability presets, projection detection and settings serialization. The optional native FFmpeg addon supplies additional container and codec support.
 
 The flat Web player uses the same browser with an Add file button. A user-selected image or Theora file is copied in chunks into the session’s virtual filesystem. This consumes memory proportional to the file size. Reload clears the imported library and settings. Large-file streaming, browser MP4/WebM, WebXR, Android MediaStore/SAF, persistent permission providers and camera import adapters remain planned.
 
 ## Files and playlists
 
-Show readable locations only. Deduplicate aliases for common folders, drives, device storage and library entries. Provide Recents, breadcrumbs, Up, a folder list and an explicit Open action. A single activation selects a row. Open or double-click loads it. Use rows at least 72 px tall and load large lists in chunks. Explain permission denial, empty folders and unavailable items separately. Close the menu on success and leave a visible recovery action on failure.
+**Favorites** stores folders and media separately from the operating system’s shortcuts. Use **Favorite folder** with no selection to save the current location, or select a folder or media row and choose **Favorite**. A saved item can be removed even when its drive is offline. **History** shows available items from the last 64 distinct successful opens, newest first, including playlist navigation. **Clear history** asks for confirmation and forgets all history entries and the remembered folder. It leaves files, favorites, OS shortcuts and current playback intact. Native settings retain these lists locally. On Web they last for the current session only.
+
+### Desktop locations
+
+| System | Sources |
+| --- | --- |
+| Windows | Drive letters including mapped shares, Explorer Quick Access folders, Network Shortcuts, Links and Desktop folder shortcuts. Read saved folder targets without executing links. |
+| macOS | Mounted network and external volumes. Finder favorites are best effort through SharedFileList where the OS still provides it. Resolve file URLs without prompting or mounting volumes. |
+| Linux | Mounted network filesystems, storage under the common media mount points, GVFS mounts, GTK bookmarks and KDE Places with local file paths. |
+
+Opening Files or choosing **Refresh** requests a new snapshot from the native extension. Deduplicate normalized paths across common folders, drives and shell shortcuts. Network access uses the account’s existing filesystem permissions. The player does not scan for servers, acquire credentials or mount remote URLs. Mobile and Web do not query desktop shortcuts.
+
+Native location discovery, directory enumeration and history availability checks run on Godot workers. Only the current request can replace the visible list. A disconnected drive can remain visible and report an error when opened. **Up** stops at a drive or UNC share root. Media loading and decoder startup still run on the main thread.
+
+Select a row once, then use **Open** or double-click to enter a folder or open media. Keep the browser open on failure. Use rows at least 72 px tall. Folder listings currently show the first 300 matching entries. Incremental loading remains planned.
 
 List folders first and sort files deterministically by natural name with a stable tie break. Ignore hidden and system entries. Match extensions case-insensitively and exclude directories from media candidates. Rebuild the playlist on every open, even in the same folder. Use the containing folder or active library collection in browser order and select the opened item. Disable previous and next when unavailable. Revalidate recents and remember the last folder only where access persists.
 

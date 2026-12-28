@@ -54,6 +54,7 @@ func _test_seat_depth(camera: Camera3D) -> void:
 func _run() -> void:
 	var packed := load("res://scenes/root.tscn") as PackedScene
 	scene = packed.instantiate() as Root
+	scene.get_node("MenuView/SubViewport/Menu").set("settings_path", "")
 	root.add_child(scene)
 	while scene.home.room == -1:
 		await process_frame

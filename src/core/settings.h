@@ -13,6 +13,8 @@ struct PlayerSettings {
     bool auto_pause_on_presence_loss = true;
     std::string last_folder;
     std::vector<std::string> recents;
+    std::vector<std::string> favorite_folders;
+    std::vector<std::string> favorite_media;
 };
 
 std::string serialize_settings(const PlayerSettings& settings);

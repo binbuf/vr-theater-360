@@ -132,12 +132,16 @@ const assert = require("assert");
   settings.volume_percent = 55;
   settings.muted = true;
   settings.recents = ["/m/a.mp4", "/m/b c.mp4"];
+  settings.favorite_folders = ["//nas/films"];
+  settings.favorite_media = ["/m/a.mp4"];
   const encoded = JSON.parse(bridge.mediaCall("serialize_settings", JSON.stringify([settings])));
   const decoded = JSON.parse(bridge.mediaCall("parse_settings", JSON.stringify([encoded])));
   assert.strictEqual(decoded.valid, true);
   assert.strictEqual(decoded.volume_percent, 55);
   assert.strictEqual(decoded.muted, true);
   assert.deepStrictEqual(decoded.recents, ["/m/a.mp4", "/m/b c.mp4"]);
+  assert.deepStrictEqual(decoded.favorite_folders, settings.favorite_folders);
+  assert.deepStrictEqual(decoded.favorite_media, settings.favorite_media);
 
   console.log("WASM core bridge test passed");
 })().catch((error) => {

@@ -1,4 +1,5 @@
 #include "vr_player_core.h"
+#include "desktop_locations.h"
 
 #include "input_policy.h"
 #include "media_core.h"
@@ -66,6 +67,8 @@ Dictionary settings_to_dict(const vrplayer::PlayerSettings& settings, bool valid
     out["auto_pause_on_presence_loss"] = settings.auto_pause_on_presence_loss;
     out["last_folder"] = String::utf8(settings.last_folder.c_str());
     out["recents"] = to_packed(settings.recents);
+    out["favorite_folders"] = to_packed(settings.favorite_folders);
+    out["favorite_media"] = to_packed(settings.favorite_media);
     return out;
 }
 
@@ -91,6 +94,12 @@ vrplayer::PlayerSettings settings_from_dict(const Dictionary& dict) {
     }
     if (dict.has("recents")) {
         settings.recents = to_std_list(PackedStringArray(dict["recents"]));
+    }
+    if (dict.has("favorite_folders")) {
+        settings.favorite_folders = to_std_list(PackedStringArray(dict["favorite_folders"]));
+    }
+    if (dict.has("favorite_media")) {
+        settings.favorite_media = to_std_list(PackedStringArray(dict["favorite_media"]));
     }
     return settings;
 }
@@ -394,6 +403,7 @@ Dictionary VRMediaCore::detect_format(const String& name, const PackedByteArray&
 }
 
 void VRMediaCore::_bind_methods() {
+    ClassDB::bind_method(D_METHOD("desktop_locations"), &VRMediaCore::desktop_locations);
     ClassDB::bind_method(D_METHOD("detect_format", "name", "sample", "w", "h"), &VRMediaCore::detect_format);
     ClassDB::bind_method(D_METHOD("get_capabilities", "preset"), &VRMediaCore::get_capabilities);
     ClassDB::bind_method(D_METHOD("filter_entries", "entries", "preset", "include_hidden"),
@@ -409,6 +419,12 @@ void VRMediaCore::_bind_methods() {
     ClassDB::bind_method(D_METHOD("default_settings"), &VRMediaCore::default_settings);
     ClassDB::bind_method(D_METHOD("serialize_settings", "settings"), &VRMediaCore::serialize_settings);
     ClassDB::bind_method(D_METHOD("parse_settings", "text"), &VRMediaCore::parse_settings);
+}
+
+Array VRMediaCore::desktop_locations() const {
+    vrplayer::DesktopLocations locations;
+    locations.collect();
+    return locations.entries;
 }
 
 Dictionary VRMediaCore::get_capabilities(const String& preset) const {

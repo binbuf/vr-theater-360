@@ -90,6 +90,7 @@ protected:
 public:
     VRMediaCore() = default;
 
+    Array desktop_locations() const;
     Dictionary detect_format(const String& name, const PackedByteArray& sample, int w, int h) const;
     Dictionary get_capabilities(const String& preset) const;
     Array filter_entries(const Array& entries, const String& preset, bool include_hidden = false) const;
