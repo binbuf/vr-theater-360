@@ -4,3 +4,4 @@ icon.png filter=lfs diff=lfs merge=lfs -text
 installers/windows/*.ico filter=lfs diff=lfs merge=lfs -text
 assets/home/**/*.jpg filter=lfs diff=lfs merge=lfs -text
 docs/design/images/*.jpg filter=lfs diff=lfs merge=lfs -text
+assets/home/depth/*.png filter=lfs diff=lfs merge=lfs -text

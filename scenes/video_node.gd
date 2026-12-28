@@ -54,8 +54,6 @@ var _view_mode: int = VIEW_MODE.VIDEO
 var _auto_mode: bool = true
 var _detect_seq: int = 0
 
-# A distant quad shares the baked room's effectively zero binocular disparity.
-const SCREEN_DISTANCE := 750.0
 var _screen: Vector3 = Vector3.ZERO
 var _zoom: float = 1.0
 var _idle: ShaderMaterial = ShaderMaterial.new()
@@ -132,8 +130,8 @@ func _process(delta: float) -> void:
 	if _surface_id == SURFACES.PLANE and _screen.z > 0.0:
 		var camera := get_viewport().get_camera_3d()
 		if camera:
-			var offset := Vector3.UP * (_screen.y * SCREEN_DISTANCE / _screen.z)
-			video_surface.position = camera.global_position + offset - video_surface.basis.z * SCREEN_DISTANCE
+			var offset := Vector3.UP * _screen.y
+			video_surface.position = camera.global_position + offset - video_surface.basis.z * _screen.z
 
 
 func _notification(what: int) -> void:
@@ -185,12 +183,12 @@ func _adjust_plane_size() -> void:
 		var home_snap := home_core.get_snapshot()
 		var room: int = int(home_snap.get("current_room", -1))
 		if room >= 0:
-			var fit: Vector2 = home_core.fit_screen(room, aspect, _zoom, SCREEN_DISTANCE)
+			var fit: Vector2 = home_core.fit_screen(room, aspect, _zoom, _screen.z)
 			if fit.x > 0.0 and fit.y > 0.0:
 				video_surface.scale = Vector3(fit.x, fit.y, 1.0)
 				return
 	# Fallback for tests before HomeCore is linked; same calibrated formula.
-	var width := SCREEN_DISTANCE * _screen.x / _screen.z * _zoom
+	var width := _screen.x * _zoom
 	var height: float = minf(width / aspect, width * 9.0 / 16.0)
 	video_surface.scale = Vector3(height * aspect, height, 1.0)
 

@@ -26,6 +26,31 @@ func _expect(label: String, expected: Color) -> void:
 		push_error("%s expected %s saw %s" % [label, expected, sample])
 
 
+func _test_seat_depth(camera: Camera3D) -> void:
+	# Emulate the two eyes in a flat viewport. At 4.16 m the centre seam
+	# shifts about 2.7 pixels either way for a 64 mm eye separation.
+	var home := scene.home
+	var sky := home.environment.sky.sky_material as PanoramaSkyMaterial
+	var room_texture := sky.panorama
+	var bars := Image.create_empty(2048, 1024, false, Image.FORMAT_RGB8)
+	bars.fill(Color.RED)
+	bars.fill_rect(Rect2i(1024, 0, 1024, 1024), Color.BLUE)
+	home._create_backdrop()
+	home._apply(0, ImageTexture.create_from_image(bars))
+	scene.video_node.video_surface.hide()
+	await RenderingServer.frame_post_draw
+	home.set_process(false)
+	var midpoint := camera.global_position
+	camera.global_position = midpoint + Vector3.LEFT * 0.032
+	await _expect("seat-left", Color.RED)
+	camera.global_position = midpoint + Vector3.RIGHT * 0.032
+	await _expect("seat-right", Color.BLUE)
+	camera.global_position = midpoint
+	home.set_process(true)
+	home._apply(0, room_texture)
+	scene.video_node.video_surface.show()
+
+
 func _run() -> void:
 	var packed := load("res://scenes/root.tscn") as PackedScene
 	scene = packed.instantiate() as Root
@@ -34,6 +59,7 @@ func _run() -> void:
 		await process_frame
 	var video := scene.video_node
 	var camera := root.get_camera_3d()
+	await _test_seat_depth(camera)
 	var front := camera.rotation
 	for label: String in ["rotated_EAC_SBS", "VR180_SBS", "360_TB", "EAC_SBS", "EAC_TB", "360_mono", "VR180_mono", "EAC_mono"]:
 		var rotated := label.begins_with("rotated")

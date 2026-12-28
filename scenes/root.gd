@@ -36,7 +36,7 @@ const Home = preload("res://scenes/home.gd")
 const Landing = preload("res://scenes/landing.gd")
 
 ## nodes
-@onready var menu_pointer: RayCast3D = $FlatView/RayCast3D
+var menu_pointer: MenuView.AimPointer
 @onready var menu_view: MenuView = $MenuView
 @onready var video_node: VideoNode = $VideoNode
 @onready var home: Home = $WorldEnvironment
@@ -80,7 +80,9 @@ func show_menu() -> void:
 	menu_view.show()
 	menu_view.process_mode = Node.PROCESS_MODE_ALWAYS
 	menu_view.viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-	menu_pointer.visible = true
+	if menu_pointer != null:
+		menu_pointer.show()
+		menu_view.update_pointer()
 	flatscreen_fps_mode_enabled = false
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 
@@ -89,7 +91,9 @@ func hide_menu() -> void:
 	menu_view.hide()
 	menu_view.process_mode = Node.PROCESS_MODE_DISABLED
 	menu_view.viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
-	menu_pointer.visible = false
+	if menu_pointer != null:
+		menu_view.cancel_pointer()
+		menu_pointer.hide()
 	landing.visible = not _use_vr and video_node.current_file.is_empty() and not flatscreen_fps_mode_enabled
 
 
@@ -141,10 +145,9 @@ func _ready() -> void:
 		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
 		get_viewport().use_xr = true
 
-		menu_pointer.visible = true
-		menu_view.pointer = menu_pointer
-		$FlatView.remove_child(menu_pointer)
-		remove_child($FlatView)
+		var flat_view := $FlatView as Camera3D
+		remove_child(flat_view)
+		flat_view.queue_free()
 		vr_stuff = load("res://scenes/vr_stuff.tscn").instantiate()
 		add_child(vr_stuff)
 		_use_vr = true
@@ -153,7 +156,8 @@ func _ready() -> void:
 
 		menu_hand = vr_stuff.get_node("XROrigin3D/RightHand") as XRController3D
 		if menu_hand != null:
-			menu_hand.add_child(menu_pointer)
+			menu_pointer = menu_hand.get_node("AimPointer") as MenuView.AimPointer
+			menu_view.pointer = menu_pointer
 		var left_hand := vr_stuff.get_node("XROrigin3D/LeftHand") as XRController3D
 		if left_hand != null:
 			left_hand.button_pressed.connect(_on_left_btn_pressed)
@@ -238,25 +242,13 @@ func _perform_action(action_name: String) -> void:
 				video_node.toggle_pause()
 
 
-func show_menu_pointer(active: bool = true) -> void:
-	if vr_stuff == null or menu_hand == null:
-		return
-	if active and not menu_pointer.get_parent() == menu_hand:
-		if menu_pointer.get_parent() != null:
-			menu_pointer.get_parent().remove_child(menu_pointer)
-		menu_hand.add_child(menu_pointer)
-	elif not active and menu_pointer.get_parent() == menu_hand:
-		menu_hand.remove_child(menu_pointer)
-
-
 func switch_hand(new_hand: XRController3D) -> void:
-	if new_hand == null:
+	if new_hand == null or menu_hand == new_hand or menu_pointer == null:
 		return
-	if menu_hand != new_hand and menu_pointer.is_inside_tree():
-		if menu_pointer.get_parent() != null:
-			menu_pointer.get_parent().remove_child(menu_pointer)
-		new_hand.add_child(menu_pointer)
+	menu_view.cancel_pointer()
+	menu_pointer.reparent(new_hand, false)
 	menu_hand = new_hand
+	menu_view.update_pointer()
 
 
 func _get_scrub_axis() -> float:
@@ -311,6 +303,7 @@ func _process(delta: float) -> void:
 
 		if is_menu_open():
 			if vr_menu_trigger.event != Switch.IDLE:
+				menu_view.update_pointer()
 				menu_view.press(vr_menu_trigger.state)
 				_pulse(menu_hand, 0.35 if vr_menu_trigger.state else 0.15)
 			if vr_scroll_down.event == ScrollSwitch.PRESSED:

@@ -1,9 +1,12 @@
 extends MeshInstance3D
 class_name MenuView
 
+const AimPointer = preload("res://scenes/aim_pointer.gd")
+
 @onready var viewport: SubViewport = $SubViewport
 @export var resolution: Vector2i = Vector2i(1280, 800)
-@export var pointer: RayCast3D
+var pointer: AimPointer
+var _hit_position := Vector3.ZERO
 var _mouse_position := Vector2(-1, -1)
 var _pressed: bool = false
 var _last_click: int = -1000
@@ -18,7 +21,8 @@ func _panel_pixel(origin: Vector3, direction: Vector3) -> Vector2:
 	var hit: Variant = Plane(global_basis.z, global_position).intersects_ray(origin, direction)
 	if hit == null:
 		return Vector2(-1, -1)
-	var local := to_local(hit)
+	_hit_position = hit
+	var local := to_local(_hit_position)
 	var quad := mesh as QuadMesh
 	if quad == null:
 		return Vector2(-1, -1)
@@ -48,9 +52,23 @@ func _point_mouse(pos: Vector2) -> void:
 
 func _process(_delta: float) -> void:
 	if pointer != null:
-		_move_to(_panel_pixel(pointer.global_position, pointer.global_basis * pointer.target_position))
+		update_pointer()
 	else:
 		_point_mouse(get_viewport().get_mouse_position())
+
+
+func cancel_pointer() -> void:
+	_move_to(Vector2(-1, -1))
+	press(false)
+
+
+func update_pointer() -> void:
+	if not pointer.is_visible_in_tree():
+		cancel_pointer()
+		return
+	var pixel := _panel_pixel(pointer.global_position, -pointer.global_basis.z)
+	_move_to(pixel)
+	pointer.aim_at_panel(_hit_position, global_basis, pixel.x >= 0)
 
 
 func _input(event: InputEvent) -> void:
@@ -63,6 +81,8 @@ func press(pressed: bool = true) -> void:
 	if _pressed == pressed or (pressed and _mouse_position.x < 0):
 		return
 	_pressed = pressed
+	if pointer != null:
+		pointer.set_pressed(pressed)
 	var event := InputEventMouseButton.new()
 	event.position = _mouse_position
 	event.global_position = _mouse_position

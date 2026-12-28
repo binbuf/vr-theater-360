@@ -600,9 +600,9 @@ void test_volume() {
 void test_home() {
     HomeCore home;
     std::vector<RoomSpec> rooms = {
-        {5.6, 0.68, 4.9},
-        {4.02, 0.62, 4.28},
-        {8.68, 1.73, 9.36},
+        {3.92, 0.388, 4.16},
+        {2.48, 0.244, 3.744},
+        {5.68, 0.828, 7.848},
     };
     home.configure(rooms, 0);
     expect(home.snapshot().current_room == 0, "home initial room");
@@ -630,13 +630,14 @@ void test_home() {
     expect(!home.snapshot().pending, "failed load settles on current room");
 
     // Screen fit mirrors the existing calibrated formula.
-    const ScreenFit idle = home.fit_screen(0, 16.0 / 9.0, 1.0, 750.0);
+    const ScreenFit idle = home.fit_screen(0, 16.0 / 9.0, 1.0, rooms[0].distance);
     expect(near(idle.width_scale / idle.height_scale, 16.0 / 9.0), "idle aspect 16:9");
-    const double width = 750.0 * rooms[0].width / rooms[0].distance;
-    expect(near(idle.width_scale, width), "screen fit width matches calibrated room");
-    const ScreenFit square = home.fit_screen(0, 1.0, 1.0, 750.0);
+    expect(near(idle.width_scale, rooms[0].width), "screen fit width matches calibrated room");
+    const auto farther = home.fit_screen(0, 16.0 / 9.0, 1.0, 2.0 * rooms[0].distance);
+    expect(near(farther.width_scale, 2.0 * idle.width_scale), "screen fit preserves angular width");
+    const ScreenFit square = home.fit_screen(0, 1.0, 1.0, rooms[0].distance);
     expect(near(square.width_scale, square.height_scale), "square image is not stretched");
-    const ScreenFit sbs = home.fit_screen(0, 0.5, 1.0, 750.0);
+    const ScreenFit sbs = home.fit_screen(0, 0.5, 1.0, rooms[0].distance);
     expect(near(sbs.width_scale / sbs.height_scale, 0.5), "SBS per-eye aspect fit");
     expect(near(HomeCore::sky_yaw_for_camera_yaw(0.25), 0.25 + 3.14159265358979323846), "sky yaw seam offset");
 }

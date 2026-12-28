@@ -1,0 +1,71 @@
+[gd_scene format=3]
+
+[ext_resource type="Shader" path="res://material/remote.gdshader" id="1_finish"]
+
+[sub_resource type="ShaderMaterial" id="Pearl"]
+shader = ExtResource("1_finish")
+shader_parameter/finish = Color(0.96, 0.94, 0.89, 1)
+
+[sub_resource type="ShaderMaterial" id="Graphite"]
+shader = ExtResource("1_finish")
+shader_parameter/finish = Color(0.185, 0.21, 0.25, 1)
+
+[sub_resource type="StandardMaterial3D" id="Amber"]
+shading_mode = 0
+albedo_color = Color(1, 0.76, 0.42, 1)
+
+[sub_resource type="SphereMesh" id="Shell"]
+material = SubResource("Pearl")
+radius = 1.0
+height = 2.0
+radial_segments = 40
+rings = 20
+
+[sub_resource type="TorusMesh" id="Trim"]
+material = SubResource("Amber")
+inner_radius = 0.011
+outer_radius = 0.0124
+rings = 36
+ring_segments = 8
+
+[node name="Remote" type="Node3D"]
+
+[node name="Grip" type="MeshInstance3D" parent="."]
+position = Vector3(0, -0.009, 0.009)
+scale = Vector3(0.031, 0.024, 0.064)
+mesh = SubResource("Shell")
+material_override = SubResource("Graphite")
+cast_shadow = 0
+
+[node name="Cover" type="MeshInstance3D" parent="."]
+position = Vector3(0, 0.002, 0.007)
+scale = Vector3(0.032, 0.018, 0.064)
+mesh = SubResource("Shell")
+cast_shadow = 0
+
+[node name="Touchpad" type="MeshInstance3D" parent="."]
+position = Vector3(0, 0.017, 0.009)
+scale = Vector3(0.020, 0.005, 0.021)
+mesh = SubResource("Shell")
+material_override = SubResource("Graphite")
+cast_shadow = 0
+
+[node name="Dial" type="MeshInstance3D" parent="."]
+position = Vector3(0, 0.021, 0.009)
+mesh = SubResource("Trim")
+cast_shadow = 0
+
+[node name="Index" type="MeshInstance3D" parent="."]
+position = Vector3(0, 0.0177, -0.023)
+rotation = Vector3(-0.15, 0, 0)
+scale = Vector3(0.0017, 0.001, 0.007)
+mesh = SubResource("Shell")
+material_override = SubResource("Graphite")
+cast_shadow = 0
+
+[node name="Emitter" type="MeshInstance3D" parent="."]
+position = Vector3(0, 0, -0.056)
+scale = Vector3(0.008, 0.004, 0.004)
+mesh = SubResource("Shell")
+material_override = SubResource("Amber")
+cast_shadow = 0

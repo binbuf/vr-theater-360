@@ -1,6 +1,6 @@
 # 0001 · Render the home from fixed seats
 
-Accepted for the MVP.
+Accepted for the MVP. [ADR-0003](0003-seat-depth.md) supersedes the monoscopic XR rendering and screen distance. The fixed-seat constraint still applies.
 
 The player needs three convincing 360° locations with matching flat screens, including on mobile GPUs and in the browser. The viewer can pivot freely but has no locomotion controls.
 

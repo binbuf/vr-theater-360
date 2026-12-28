@@ -1,0 +1,40 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scenes/aim_pointer.gd" id="1_script"]
+[ext_resource type="Shader" path="res://material/aim_beam.gdshader" id="2_beam"]
+[ext_resource type="Shader" path="res://material/aim_cursor.gdshader" id="3_cursor"]
+
+[sub_resource type="ShaderMaterial" id="Light"]
+resource_local_to_scene = true
+render_priority = 1
+shader = ExtResource("2_beam")
+
+[sub_resource type="ShaderMaterial" id="Reticle"]
+resource_local_to_scene = true
+render_priority = 2
+shader = ExtResource("3_cursor")
+
+[sub_resource type="CylinderMesh" id="Beam"]
+top_radius = 0.0011
+bottom_radius = 0.0016
+height = 1.0
+radial_segments = 8
+rings = 0
+
+[sub_resource type="QuadMesh" id="Dot"]
+size = Vector2(0.036, 0.036)
+
+[node name="AimPointer" type="Node3D"]
+script = ExtResource("1_script")
+
+[node name="Beam" type="MeshInstance3D" parent="."]
+rotation = Vector3(-1.5707963, 0, 0)
+mesh = SubResource("Beam")
+material_override = SubResource("Light")
+cast_shadow = 0
+
+[node name="Cursor" type="MeshInstance3D" parent="."]
+visible = false
+mesh = SubResource("Dot")
+material_override = SubResource("Reticle")
+cast_shadow = 0

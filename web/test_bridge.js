@@ -87,7 +87,7 @@ const assert = require("assert");
 
   // Home state and latest-request-wins loading.
   const home = bridge.createHome();
-  bridge.homeCall(home, "configure", JSON.stringify([[[5.6, 0.68, 4.9], [4.02, 0.62, 4.28], [8.68, 1.73, 9.36]], -1]));
+  bridge.homeCall(home, "configure", JSON.stringify([[[3.92, 0.388, 4.16], [2.48, 0.244, 3.744], [5.68, 0.828, 7.848]], -1]));
   bridge.homeCall(home, "select_room", JSON.stringify([0]));
   let homeCommands = JSON.parse(bridge.homeDrain(home));
   assert.strictEqual(homeCommands.length, 1);
@@ -99,7 +99,8 @@ const assert = require("assert");
   bridge.homeCall(home, "observe_room_loaded", JSON.stringify([serialOne, 1, true]));
   homeCommands = JSON.parse(bridge.homeDrain(home));
   assert.strictEqual(homeCommands[0].room, 2);
-  const fit = JSON.parse(bridge.homeCall(home, "fit_screen", JSON.stringify([0, 16 / 9, 1, 750])));
+  const fit = JSON.parse(bridge.homeCall(home, "fit_screen", JSON.stringify([0, 16 / 9, 1, 4.16])));
+  assert(Math.abs(fit.width - 3.92) < 1e-6);
   assert(Math.abs(fit.width / fit.height - 16 / 9) < 1e-6);
   bridge.destroyHome(home);
 

@@ -1,4 +1,4 @@
-"""Blender 5.2 Cycles build. Coordinates in metres, Z up. See README.md."""
+"""Blender 5.2 Cycles build. Layout units converted to metres at render time, Z up. See README.md."""
 import random
 import sys
 from math import cos, sin, pi
@@ -14,6 +14,10 @@ if room not in ('theater', 'living', 'patio'):
     raise ValueError('Choose theater, living or patio')
 width = int(args[1]) if len(args) > 1 else 8192
 samples = int(args[2]) if len(args) > 2 else 48
+# Keep the architecture compact (3.2 m villa ceiling), but size the
+# occupied seats independently. Eye height is measured from the floor.
+METRES = .8
+EYE_HEIGHT = 1.26
 random.seed(432)
 rand = random.uniform
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -248,8 +252,8 @@ def theater():
             for y, radius, m in [(4.142, r, gold), (4.133, r*.93, black), (4.126, r*.67, ink)]:
                 drum(x, y, z, radius, .017, m, .004).rotation_euler.x = pi/2
     box(0, 5.16, 2, 6.2, .18, 4, felt)
-    screen(0, 4.9, 1.97, 5.6)
-    light((0, 5.02, 1.97), (0, 5.08, 1.97), 42, 5.96, cool, 3.48)
+    screen(0, 4.9, 2.06, 4.9)
+    light((0, 5.02, 2.06), (0, 5.08, 2.06), 42, 5.96, cool, 3.48)
     box(0, 4.31, .13, 8.1, 1.55, .26, oak, .024)
     box(0, 4.3, .26, 8.08, 1.55, .05, carpet, .016)
     box(0, 3.53, .176, 8.04, .022, .017, warm)
@@ -271,10 +275,10 @@ def theater():
         box(0, -.795-i*.33, .075+i*.11, 8, .01, .012, warm)
     box(0, -2.96, .165, 8, 2.03, .33, carpet)
     for x in [-2.6, -1.3, 0, 1.3, 2.6]:
-        for y, z in [(0, 0), (-2.51, .33)]:
-            prop('mid_century_lounge_chair', x, y-.06, z, 1, pi)
-            box(x, y+1.03, z+.19, .75, .58, .26, oak, .055)
-            box(x, y+1.03, z+.365, .79, .63, .2, leather, .088)
+        for y, z in [(-.3, 0), (-2.51, .33)]:
+            prop('mid_century_lounge_chair', x, y-.06, z, 1.2, pi)
+            box(x, y+1.03, z+.24, .75, .58, .32, oak, .055)
+            box(x, y+1.03, z+.465, .79, .63, .22, leather, .088)
             if x < 2.6:
                 drum(x+.65, y+.42, z+.3, .04, .56, gold)
                 drum(x+.65, y+.42, z+.56, .224, .045, oak, .012)
@@ -282,12 +286,18 @@ def theater():
                 drum(x+.65, y+.42, z+.59, .21, .015, ink, .005)
                 if x != 0:
                     candles(x+.6, y+.41, z+.6)
-    return (0, 0, 1.29), 0
+    return (0, -.3), 0
 
 
 
 def render():
-    loc, yaw = theater() if room == 'theater' else villa()
+    (x, y), yaw = theater() if room == 'theater' else villa()
+    for o in scene.objects:
+        o.location *= METRES
+        o.scale *= METRES
+        if o.type == 'LIGHT':
+            o.data.energy *= METRES**2
+    loc = (x*METRES, y*METRES, EYE_HEIGHT)
     cam = bpy.data.cameras.new('Seat')
     cam.type = 'PANO'
     cam.panorama_type = 'EQUIRECTANGULAR'
@@ -295,7 +305,34 @@ def render():
     scene.camera.rotation_euler = (pi/2, 0, yaw)
     if 'save' in args:
         bpy.ops.wm.save_as_mainfile(filepath=str(CACHE / (room+'.blend')))
+    if 'depth' in args:
+        configure_depth()
     bpy.ops.render.render(write_still=True)
+
+
+def configure_depth():
+    # Inverse radial distance varies linearly with binocular disparity.
+    # Raw output avoids a display transform on the numerical data.
+    scene.cycles.samples = 1
+    scene.cycles.use_denoising = False
+    scene.cycles.max_bounces = 0
+    scene.render.dither_intensity = 0
+    scene.view_settings.view_transform = 'Raw'
+    scene.view_settings.look = 'None'
+    scene.render.image_settings.file_format = 'PNG'
+    scene.render.image_settings.color_mode = 'BW'
+    scene.render.image_settings.color_depth = '8'
+    scene.render.filepath = str(CACHE / (room + '.png'))
+    scene.view_layers[0].use_pass_z = True
+    tree = bpy.data.node_groups.new('Seat depth', 'CompositorNodeTree')
+    scene.compositing_node_group = tree
+    tree.interface.new_socket(name='Image', in_out='OUTPUT', socket_type='NodeSocketColor')
+    layers = tree.nodes.new('CompositorNodeRLayers')
+    divide = tree.nodes.new('ShaderNodeMath')
+    divide.operation = 'DIVIDE'
+    divide.inputs[0].default_value = .32
+    tree.links.new(layers.outputs['Depth'], divide.inputs[1])
+    tree.links.new(divide.outputs[0], tree.nodes.new('NodeGroupOutput').inputs[0])
 
 
 
@@ -306,6 +343,8 @@ def sofa(x, y, count, angle=0, fabric=silk):
     def part(dx, dy, z, w, d, h, mat, b=.02, tilt=0, twist=0):
         o = box(x+dx*cos(angle)-dy*sin(angle), y+dy*cos(angle)+dx*sin(angle),
                 z, w, d, h, mat, b, angle+twist)
+        o.location.z *= 1.2
+        o.scale.z *= 1.2
         o.rotation_euler.x = tilt
         return o
     part(0, 0, .12, count+.44, 1.13, .16, oak)
@@ -352,7 +391,7 @@ def inside():
         box(s*2.75, 4.58, 2, .026, .1, 4, warm)
         light((s*2.85, 4.62, 2), (s*3.3, 5, 2), 64, .13, length=3.9)
         light((s*2.45, 4.22, 3.88), (s*2.44, 4.49, 2.26), 36, .04, spot=1.56)
-    screen(0, 4.28, 1.86, 4.02)
+    screen(0, 4.28, 1.88, 3.1)
     box(0, 4.19, .32, 7.51, .48, .39, oak, .016)
     for i in range(8):
         box(-3.29+i*.94, 3.935, .328, .93, .054, .36, oak, .009)
@@ -397,10 +436,10 @@ def inside():
     for s in [-1, 1]:
         for t in [0, .034, .09]:
             box(s*(3.03-t), .78, .034, .018, 4.87, .002, linen)
-    sofa(0, 0, 4)
+    sofa(0, -.4, 3)
     sofa(-2.81, 1.25, 2, -pi/2, linen)
     for y, a in [(.61, 1.09), (2.23, 1.91)]:
-        prop('modern_arm_chair_01', 2.8, y, .036, 1.06, -a)
+        prop('modern_arm_chair_01', 2.8, y, .036, 1.2, -a)
     for x, y, r, z in [(-.45, 1.64, .803, .4), (.67, 1.39, .468, .295)]:
         drum(x, y, z/2, r*.74, z, oak, .01)
         for k in range(68):
@@ -514,14 +553,14 @@ def patio():
         for y in [-5, -2.5, 0, 2.5, 5]:
             light((13+s*2.95, y, .018), (13, y, -.21), 46, .36, (.13, .87, 1))
     # Projector canvas on a low stone plinth.
-    screen(17.36, 0, 2.97, 8.68, pi/2)
+    screen(17.36, 0, 2.61, 7.1, pi/2)
     if room == "living":
-        box(17.33, 0, 2.97, .022, 8.68, 4.8825, linen)
+        box(17.33, 0, 2.61, .022, 7.1, 3.99375, linen)
     box(17.45, 0, .165, 1.61, 9.87, .33, stone, .018)
     box(16.636, 0, .24, .023, 9.68, .025, warm)
     for s in [-1, 1]:
-        box(17.48, s*4.37, 2.78, .18, .14, 5.54, ink)
-        box(17.36, s*4.69, .58, .32, .39, .62, ink, .021)
+        box(17.48, s*3.58, 2.34, .18, .14, 4.68, ink)
+        box(17.36, s*3.94, .58, .32, .39, .62, ink, .021)
         for i in range(2):
             y = s*(4.97+i*2.04)
             sofa(7.6, y, 1, -pi/2)
@@ -546,7 +585,7 @@ def patio():
             drum(9.51, y, .466, .071, .087, diode)
             drum(9.51, y, .525, .093, .03, ink)
             light((9.51, y, .42), (9.2, y, 0), 14, .2)
-    sofa(8, 0, 4, -pi/2)
+    sofa(7.55, 0, 3, -pi/2)
     for s in [-1, 1]:
         drum(9.43, s*1.49, .2, .33, .4, ink, .04)
         drum(9.43, s*1.49, .41, .39, .073, stone, .023)
@@ -586,8 +625,8 @@ def villa():
     inside()
     patio()
     if room == 'living':
-        return (0, 0, 1.24), 0
-    return (8, 0, 1.24), -pi/2
+        return (0, -.4), 0
+    return (7.55, 0), -pi/2
 
 
 render()

@@ -16,7 +16,7 @@ The [player controls](player.md) and [media access design](media-access.md) desc
 ## Shared acceptance criteria
 
 - Start facing the theater screen. Switch seats without restarting playback. Look behind, above and below the seat without gaps or forced camera motion. Recenter and return to the controls with each supported input method.
-- Keep the same angular framing in both asset tiers. Use 4096 × 2048 rooms on mobile and web and 8192 × 4096 on desktop. Keep only the selected panorama resident after a switch. Check peak memory during a switch while decoding video.
+- Keep the same angular framing in both asset tiers. Use 4096 × 2048 rooms on mobile and web and 8192 × 4096 on desktop. For XR, check [seat depth](adr/0003-seat-depth.md), frame alignment in each eye and pointer visibility over dark and bright controls. Keep only the selected panorama resident after a switch. Check peak memory during a switch while decoding video.
 - Fit flat media to each screen at default zoom. Verify mono, SBS, top-bottom, 180°, 360° and EAC content with known left/right test patterns. Confirm that immersive playback covers the intended field of view and returns to the selected room.
 - Check launch, file selection, playback, pause, seeking, volume, suspend and resume on physical devices. Record the device, OS, runtime/browser, decoder, refresh rate, frame timing and thermal behavior before declaring support.
 

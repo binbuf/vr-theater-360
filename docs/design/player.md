@@ -12,7 +12,7 @@ Preserve [the fixed seats](adr/0001-fixed-seat-home.md) and the [screen and asse
 
 The Home tab and landing bar share a seat command. Show the active and pending seat. Load one panorama at a time and apply only the latest requested room. Keep the current room if loading fails. Switching seats preserves the media, position, playback intent, pause reasons, loop, projection, stereo and detection mode. It must never move an open panel or interrupt an immersive projection.
 
-Use the existing screen width, height above the viewer and viewing distance for each room. Reset flat zoom to the calibrated fit on a room change. Fit the per-eye aspect ratio inside the room's screen. Returning from immersive playback restores the selected room.
+Place the viewer at a seated adult eye height of 1.26 m in the baked room. Use the [measured screen dimensions and XR depth maps](adr/0003-seat-depth.md) for each seat. Reset flat zoom to the calibrated fit on a room change. Fit the per-eye aspect ratio inside the room's screen. Returning from immersive playback restores the selected room.
 
 | Action | Effect |
 | --- | --- |
@@ -33,6 +33,8 @@ Open the panel facing the viewer about 1.8 m away and 5° below eye level. Keep 
 The header shows the filename, mode, status and Close. Use **Playback**, **Home**, **Display**, **Audio** and **Files** tabs. Keep previous, ±30 s, play/pause, next, elapsed time, scrub bar, duration and input hints in the footer. Adapt controls to media and backend capabilities. Label actions, distinguish focus, press and selection without relying on color, explain disabled controls and show loading and recoverable errors in context. Keep Exit separate and confirm it.
 
 Route shortcuts through semantic InputMap actions. Use Godot Control events for pointer capture, focus, scrolling and dragging. Reevaluate input capabilities on connection, loss and recovery. Prefer usable tracked controllers, then tracked hands, keyboard, mouse or gamepad, with touch in flat mode and gaze when no usable VR input remains.
+
+The current OpenXR presentation uses a compact remote on each tracked aim pose. Only the selected hand projects a beam while the menu is open. The beam stops at the same panel intersection used for mouse input. A ring and dot mark the hit, and the ring contracts on press. On a miss, a short beam fades out. Loss of tracking or a hand switch cancels a pending press. Articulated hands and gaze remain future work.
 
 - Stop the active ray and cursor at the hit point. Trigger press highlights a control. Release over the same control activates it. Moving off cancels. A completed hold consumes the release to avoid a duplicate tap.
 - Grip on the other controller switches hands without moving the menu. Use haptics for selection, steps and limits where supported. Scroll only over a scrollable region.

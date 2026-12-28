@@ -92,7 +92,7 @@ func _test_menu_seek_adapter() -> void:
 
 func _test_binding_home_media() -> void:
 	var home: Object = ClassDB.instantiate("VRHomeCore")
-	var screens := PackedVector3Array([Vector3(5.6, 0.68, 4.9), Vector3(4.02, 0.62, 4.28), Vector3(8.68, 1.73, 9.36)])
+	var screens := PackedVector3Array(Root.Home.SCREENS)
 	home.configure(screens, -1)
 	home.select_room(0)
 	var commands: Array = home.drain_commands()
@@ -107,7 +107,7 @@ func _test_binding_home_media() -> void:
 	home.observe_room_loaded(load_one, 1, true)
 	commands = home.drain_commands()
 	_check(commands.size() == 1 and int(commands[0]["room"]) == 2, "binding home queues latest seat")
-	var fit: Vector2 = home.fit_screen(0, 16.0 / 9.0, 1.0, 750.0)
+	var fit: Vector2 = home.fit_screen(0, 16.0 / 9.0, 1.0, screens[0].z)
 	_check(is_equal_approx(fit.x / fit.y, 16.0 / 9.0), "binding fit preserves aspect")
 
 	var media: Object = ClassDB.instantiate("VRMediaCore")

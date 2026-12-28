@@ -26,6 +26,51 @@ func _wait_for_room(index: int) -> void:
 	_check(sky.panorama.resource_path.ends_with(scene.home.ROOMS[index] + ".jpg"), "Unexpected room texture")
 
 
+func _test_aim_pointer() -> void:
+	var rig_scene := preload("res://scenes/vr_stuff.tscn")
+	var rig := rig_scene.instantiate() as Node3D
+	scene.add_child(rig)
+	var right := rig.get_node("XROrigin3D/RightHand") as XRController3D
+	var left := rig.get_node("XROrigin3D/LeftHand") as XRController3D
+	var pointer := right.get_node("AimPointer") as MenuView.AimPointer
+	var panel := scene.menu_view
+	scene.menu_hand = right
+	scene.menu_pointer = pointer
+	panel.pointer = pointer
+	right.show()
+	left.show()
+	scene.show_menu()
+	var target := panel.global_position + Vector3(0.4, -0.25, 0)
+	right.global_position = panel.global_position + Vector3(0.25, -0.3, 1.4)
+	right.look_at(target)
+	panel.update_pointer()
+	_check(panel._mouse_position.is_equal_approx(Vector2(960, 600)), "Aim matches menu pixel")
+	_check(pointer.cursor.visible and pointer.cursor.global_position.distance_to(target) < 0.003, "Cursor at hit")
+	var tip := pointer.beam.to_global(Vector3.UP * 0.5)
+	_check(tip.distance_to(target) < 0.001, "Beam ends at cursor")
+	panel.press(true)
+	_check(panel._pressed, "Trigger down on menu")
+	var before := panel.global_transform
+	scene.switch_hand(left)
+	_check(not panel._pressed and pointer.get_parent() == left, "Grip transfers aim and cancels press")
+	_check(panel.global_transform == before, "Grip leaves panel in place")
+	left.rotation.y = PI
+	panel.update_pointer()
+	_check(not pointer.cursor.visible and pointer.beam.scale.y < 0.5, "Miss hides cursor and shortens beam")
+	left.global_transform = right.global_transform
+	panel.update_pointer()
+	panel.press(true)
+	left.hide()
+	panel.update_pointer()
+	_check(not panel._pressed and panel._mouse_position.x < 0, "Tracking loss cancels press")
+	scene.hide_menu()
+	_check(not pointer.visible, "No pointer during playback")
+	scene.menu_pointer = null
+	scene.menu_hand = null
+	panel.pointer = null
+	rig.free()
+
+
 func _run() -> void:
 	var packed := load("res://scenes/root.tscn") as PackedScene
 	scene = packed.instantiate() as Root
@@ -33,13 +78,21 @@ func _run() -> void:
 	await process_frame
 	_check(scene.landing.visible and not scene.is_menu_open(), "Landing controls missing")
 	await _wait_for_room(0)
+	_test_aim_pointer()
 	for index in [1, 2, 0]:
 		scene.landing.buttons[index].pressed.emit()
 		await _wait_for_room(index)
+		await process_frame
 		var surface: MeshInstance3D = scene.video_node.video_surface
 		var screen: Vector3 = scene.home.SCREENS[index]
+		var depth := load("res://assets/home/depth/%s.png" % scene.home.ROOMS[index]) as Texture2D
+		var centre_depth := depth.get_image().get_pixelv(depth.get_size() / 2).r
+		_check(absf(centre_depth - 0.32 / screen.z) < 1.0 / 255.0, "Baked depth matches screen distance")
 		_check(is_equal_approx(surface.scale.x / surface.scale.y, 16.0 / 9.0), "Idle aspect ratio")
-		_check(is_equal_approx(surface.scale.x / VideoNode.SCREEN_DISTANCE, screen.x / screen.z), "Screen fit")
+		_check(is_equal_approx(surface.scale.x, screen.x), "Screen fit")
+		var camera := root.get_camera_3d()
+		var centre := surface.global_position - camera.global_position
+		_check(centre.is_equal_approx(Vector3(0, screen.y, -screen.z)), "Physical seat offset")
 	scene.home.select_room(1)
 	scene.home.select_room(2)
 	await _wait_for_room(2)

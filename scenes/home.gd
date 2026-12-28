@@ -5,15 +5,17 @@ signal room_changed(index: int)
 const ROOMS: Array[String] = ["theater", "living", "patio"]
 ## Screen width, centre above the viewer and viewing distance, in Blender metres.
 const SCREENS: Array[Vector3] = [
-	Vector3(5.6, 0.68, 4.9),
-	Vector3(4.02, 0.62, 4.28),
-	Vector3(8.68, 1.73, 9.36),
+	Vector3(3.92, 0.388, 4.16),
+	Vector3(2.48, 0.244, 3.744),
+	Vector3(5.68, 0.828, 7.848),
 ]
 
 const CMD_LOAD_ROOM := 0
 
 var room: int = -1
 var core: HomeCoreAdapter = null
+var _backdrop: MeshInstance3D
+var _seat_material: ShaderMaterial
 var _room_fade: Tween
 var _room_energy: float
 var _loading_serial: int = 0
@@ -39,14 +41,24 @@ func set_immersive(active: bool) -> void:
 	if _room_fade != null and _room_fade.is_valid():
 		_room_fade.kill()
 	environment.background_mode = Environment.BG_SKY
+	if _backdrop != null:
+		_backdrop.show()
 	var energy := 0.0 if active else _room_energy
 	_room_fade = create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	_room_fade.tween_property(environment, "background_energy_multiplier", energy, 0.25)
+	_room_fade.tween_method(_set_brightness, environment.background_energy_multiplier, energy, 0.25)
 	if active:
 		_room_fade.tween_callback(_hide_panorama)
 
 
+func _set_brightness(energy: float) -> void:
+	environment.background_energy_multiplier = energy
+	if _seat_material != null:
+		_seat_material.set_shader_parameter(&"brightness", energy)
+
+
 func _hide_panorama() -> void:
+	if _backdrop != null:
+		_backdrop.hide()
 	environment.background_color = Color.BLACK
 	environment.background_mode = Environment.BG_COLOR
 
@@ -80,8 +92,6 @@ func _start_load(serial: int, index: int) -> void:
 		return
 	var tier := "mobile" if OS.has_feature("web") or OS.has_feature("mobile") else "desktop"
 	_path = "res://assets/home/%s/%s.jpg" % [tier, ROOMS[index]]
-	_loading_serial = serial
-	_loading_index = index
 	if room == -1 or OS.has_feature("web"):
 		var panorama := load(_path) as Texture2D
 		core.observe_room_loaded(serial, index, panorama != null)
@@ -91,6 +101,8 @@ func _start_load(serial: int, index: int) -> void:
 			push_error("Unable to load room %s" % _path)
 		_drain_core_commands()
 	elif ResourceLoader.load_threaded_request(_path, "Texture2D") == OK:
+		_loading_serial = serial
+		_loading_index = index
 		set_process(true)
 	else:
 		core.observe_room_loaded(serial, index, false)
@@ -98,11 +110,16 @@ func _start_load(serial: int, index: int) -> void:
 
 
 func _process(_delta: float) -> void:
+	if _backdrop != null and _backdrop.visible:
+		_position_backdrop()
+	if _loading_index < 0:
+		return
 	if ResourceLoader.load_threaded_get_status(_path) == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
 		return
-	set_process(false)
+	set_process(_backdrop != null)
 	var serial := _loading_serial
 	var index := _loading_index
+	_loading_index = -1
 	var panorama := ResourceLoader.load_threaded_get(_path) as Texture2D
 	if panorama == null:
 		push_error("Unable to load room %s" % _path)
@@ -112,9 +129,38 @@ func _process(_delta: float) -> void:
 	_drain_core_commands()
 
 
+func _create_backdrop() -> void:
+	var grid := SphereMesh.new()
+	grid.radial_segments = 320
+	grid.rings = 159
+	_seat_material = ShaderMaterial.new()
+	_seat_material.shader = preload("res://material/seat.gdshader")
+	_backdrop = MeshInstance3D.new()
+	_backdrop.mesh = grid
+	_backdrop.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_backdrop.material_override = _seat_material
+	add_child(_backdrop)
+	_position_backdrop()
+	set_process(true)
+
+
+func _position_backdrop() -> void:
+	var camera := get_viewport().get_camera_3d()
+	if camera != null:
+		_backdrop.global_position = camera.global_position
+
+
 func _apply(index: int, panorama: Texture2D) -> void:
 	var sky := environment.sky.sky_material as PanoramaSkyMaterial
 	sky.panorama = panorama
+	if get_viewport().use_xr and _backdrop == null:
+		_create_backdrop()
+	if _backdrop != null:
+		var depth := load("res://assets/home/depth/%s.png" % ROOMS[index]) as Texture2D
+		_seat_material.set_shader_parameter(&"seat_depth", depth)
+		_seat_material.set_shader_parameter(&"panorama", panorama)
+		_set_brightness(environment.background_energy_multiplier)
+		_backdrop.visible = environment.background_mode == Environment.BG_SKY
 	room = index
 	video.set_screen(SCREENS[index])
 	room_changed.emit(room)
@@ -131,4 +177,6 @@ func recenter() -> void:
 	var yaw := camera.global_rotation.y
 	# Godot places the texture seam at -Z. Blender renders forward at U = 0.5.
 	environment.sky_rotation = Vector3(0, core.sky_yaw_for_camera_yaw(yaw), 0)
+	if _backdrop != null:
+		_backdrop.rotation.y = yaw
 	video.orient_screen(yaw)
