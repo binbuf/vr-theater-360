@@ -1,0 +1,2 @@
+assets/home/**/*.jpg filter=lfs diff=lfs merge=lfs -text
+docs/design/images/*.jpg filter=lfs diff=lfs merge=lfs -text

@@ -1,0 +1,104 @@
+[gd_scene format=3 uid="uid://cq0jj0cgljp5y"]
+
+[ext_resource type="Script" uid="uid://dq6d5ajyv08jj" path="res://scenes/root.gd" id="1_1csjd"]
+[ext_resource type="Script" uid="uid://dqkw54mbbahl5" path="res://scenes/home.gd" id="2_home"]
+[ext_resource type="Script" uid="uid://bqlytl5iorrbt" path="res://scenes/landing.gd" id="2_landing"]
+[ext_resource type="PackedScene" uid="uid://bg0680jibr4jv" path="res://scenes/menu_view.tscn" id="2_oj2tx"]
+[ext_resource type="PackedScene" uid="uid://dpu8nu6q74ly7" path="res://scenes/Menu.tscn" id="3_p7lxn"]
+[ext_resource type="Script" uid="uid://dqiyjdh13us0x" path="res://scenes/video_node.gd" id="3_vy3jm"]
+[ext_resource type="Script" uid="uid://cdy5g2f3y34mw" path="res://scenes/volume_indicator_3d.gd" id="6_fsqrp"]
+
+[sub_resource type="PanoramaSkyMaterial" id="PanoramaSkyMaterial_7xrn8"]
+
+[sub_resource type="Sky" id="Sky_cecpv"]
+sky_material = SubResource("PanoramaSkyMaterial_7xrn8")
+
+[sub_resource type="Environment" id="Environment_utknq"]
+background_mode = 2
+sky = SubResource("Sky_cecpv")
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_sgvaq"]
+shading_mode = 0
+albedo_color = Color(0.960784, 0.458824, 0.333333, 1)
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_fgjdi"]
+material = SubResource("StandardMaterial3D_sgvaq")
+top_radius = 0.002
+bottom_radius = 0.002
+height = 16.0
+radial_segments = 16
+rings = 16
+
+[sub_resource type="ViewportTexture" id="ViewportTexture_fvnvm"]
+viewport_path = NodePath("SubViewport")
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_beyxi"]
+resource_local_to_scene = true
+transparency = 1
+shading_mode = 0
+albedo_texture = SubResource("ViewportTexture_fvnvm")
+
+[sub_resource type="QuadMesh" id="QuadMesh_1ioal"]
+resource_local_to_scene = true
+material = SubResource("StandardMaterial3D_beyxi")
+
+[node name="root" type="Node3D" unique_id=1425922628]
+script = ExtResource("1_1csjd")
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="." unique_id=168922879]
+environment = SubResource("Environment_utknq")
+script = ExtResource("2_home")
+
+[node name="Landing" type="PanelContainer" parent="."]
+anchors_preset = 7
+anchor_left = 0.5
+anchor_right = 0.5
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_top = -28.0
+offset_bottom = -28.0
+grow_horizontal = 2
+grow_vertical = 0
+script = ExtResource("2_landing")
+
+[node name="FlatView" type="Camera3D" parent="." unique_id=181851226]
+fov = 76.0
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.8, 0)
+
+[node name="RayCast3D" type="RayCast3D" parent="FlatView" unique_id=366126173]
+target_position = Vector3(0, 0, -16)
+collide_with_areas = true
+collide_with_bodies = false
+
+[node name="RayMesh" type="MeshInstance3D" parent="FlatView/RayCast3D" unique_id=1716298758]
+transform = Transform3D(1, 0, 0, 0, -4.37114e-08, -1, 0, 1, -4.37114e-08, 0, 0, -8)
+mesh = SubResource("CylinderMesh_fgjdi")
+skeleton = NodePath("../..")
+
+[node name="MenuView" parent="." unique_id=126432538 instance=ExtResource("2_oj2tx")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -1)
+mesh = SubResource("QuadMesh_1ioal")
+
+[node name="Menu" parent="MenuView/SubViewport" parent_id_path=PackedInt32Array(126432538, 939625382) index="0" unique_id=1027049098 node_paths=PackedStringArray("video_node") instance=ExtResource("3_p7lxn")]
+video_node = NodePath("../../../VideoNode")
+
+[node name="VideoNode" type="Node3D" parent="." unique_id=440970971]
+script = ExtResource("3_vy3jm")
+
+[node name="VideoViewport" type="SubViewport" parent="VideoNode" unique_id=1319782470]
+disable_3d = true
+
+[node name="VideoPlayer" type="VideoStreamPlayer" parent="VideoNode/VideoViewport" unique_id=1505038981]
+offset_right = 40.0
+offset_bottom = 40.0
+
+[node name="VolumeIndicator3D" type="Label3D" parent="." unique_id=1925192038]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.05, 0)
+visible = false
+pixel_size = 0.001
+text = "0 dB"
+script = ExtResource("6_fsqrp")
+
+[connection signal="finished" from="VideoNode/VideoViewport/VideoPlayer" to="VideoNode" method="_on_video_player_finished"]
+
+[editable path="MenuView"]

@@ -1,0 +1,19 @@
+# VR support goals
+
+The MVP opens in a seated home theater. The viewer can switch to the living room or pool patio and look in any direction. Each location has one fixed eye point. Walking, teleporting within a room, and room-scale parallax are outside the MVP.
+
+| Target | Goal | Current path and gaps |
+| --- | --- | --- |
+| Browser VR (WASM) | Enter and exit immersive VR from a user gesture on WebXR-capable browsers. Keep mouse and touch viewing available without XR. | The Godot Web export runs flat on WebGL 2. WASM alone does not provide headset tracking. WebXR session handling, secure-context checks, XR input and in-browser headset tests remain open. The existing web video decoder supports Theora. |
+| Standalone VR | Run on an untethered headset, including Quest and Pico, with local playback, head tracking and controller selection. | Android OpenXR presets and vendor integrations exist. Validate actual device builds, file access, sustained frame times and resume behavior per headset. |
+| Android phone VR | Support Cardboard-style viewers with gyroscope tracking, per-eye optics and a single-button or gaze-driven interface. | The regular Android APK is flat. A phone viewer needs a dedicated stereo, distortion and sensor path plus viewer calibration. The standalone OpenXR presets do not cover this. |
+| PCVR | Run from a native PC build against an OpenXR runtime, including tethered or streamed headsets. | OpenXR detection and controller input exist. Validate runtime selection, both eyes, recentering and fallback to desktop when no headset is available. |
+
+## Shared acceptance criteria
+
+- Start facing the theater screen. Switch seats without restarting playback. Look behind, above and below the seat without gaps or forced camera motion. Recenter and return to the controls with each supported input method.
+- Keep the same angular framing in both asset tiers. Use 4096 × 2048 rooms on mobile and web and 8192 × 4096 on desktop. Keep only the selected panorama resident after a switch. Check peak memory during a switch while decoding video.
+- Fit flat media to each screen at default zoom. Verify mono, SBS, top-bottom, 180°, 360° and EAC content with known left/right test patterns. Confirm that immersive playback covers the intended field of view and returns to the selected room.
+- Check launch, file selection, playback, pause, seeking, volume, suspend and resume on physical devices. Record the device, OS, runtime/browser, decoder, refresh rate, frame timing and thermal behavior before declaring support.
+
+See [the fixed-seat decision](adr/0001-fixed-seat-home.md) for the rendering tradeoffs and [the player README](../../README.md) for the build matrix.
