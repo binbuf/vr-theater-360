@@ -8,7 +8,7 @@ uniform sampler2D rear_y : filter_linear, repeat_disable;
 uniform sampler2D rear_uv : filter_linear, repeat_disable;
 uniform int camera_model = 0; // 0 X4, 1 MAX, 2 Osmo
 // Same ring and four independent MAX strips as camera::Seam.
-uniform vec3 seam_offsets[384];
+uniform vec4 seam_offsets[384];
 uniform bool left_chroma = false;
 uniform bool browser_rgb = false;
 uniform bool p010 = false;
@@ -108,7 +108,7 @@ vec3 max_eac(vec3 ray) {
     int base = (second ? 192 : 0) + (face == 2 ? 96 : 0);
     float row = (y-0.5)*95.0/1343.0;
     int i = int(row);
-    vec3 field = mix(seam_offsets[base+i],seam_offsets[base+min(i+1,95)],fract(row));
+    vec4 field = mix(seam_offsets[base+i],seam_offsets[base+min(i+1,95)],fract(row));
     float bias = field.z;
     float delta = field.x;
     float d = x-656.0;
@@ -117,10 +117,11 @@ vec3 max_eac(vec3 ray) {
     delta *= weight;
     vec2 px = vec2(start+x+delta,y);
     vec2 repeated = vec2(start+x+64.0-delta,y);
-    if (d <= -3.0) return (max_tile(second,px,start,start+688.0)+correction);
-    if (d >= 3.0) return (max_tile(second,repeated,start+688.0,start+1376.0)-correction);
+    d -= field.w;
+    if (d <= -1.25) return (max_tile(second,px,start,start+688.0)+correction);
+    if (d >= 1.25) return (max_tile(second,repeated,start+688.0,start+1376.0)-correction);
     return mix((max_tile(second,px,start,start+688.0)+correction),
-               (max_tile(second,repeated,start+688.0,start+1376.0)-correction),smoothstep(-3.0,3.0,d));
+               (max_tile(second,repeated,start+688.0,start+1376.0)-correction),smoothstep(-1.25,1.25,d));
 }
 
 vec3 shifted(vec3 ray, vec2 delta) {
@@ -135,17 +136,19 @@ vec3 stitched(vec3 ray) {
     if (abs(ray.z) >= 0.16) return lens(ray,ray.z < 0.0);
     float row = fract(atan(ray.y,ray.x)/TAU)*384.0;
     int i = int(row);
+    i = i%384;
     int j = (i+1)%384;
-    vec3 field = mix(seam_offsets[i],seam_offsets[j],fract(row));
+    vec4 field = mix(seam_offsets[i],seam_offsets[j],fract(row));
     vec2 delta = field.xy;
     float bias = field.z;
     float weight = 1.0-smoothstep(0.0,0.16,abs(ray.z));
     vec3 correction = vec3(weight*bias/510.0,0.0,0.0);
     delta *= weight;
-    if (ray.z >= 0.003) return (lens(shifted(ray,delta),false)+correction);
-    if (ray.z <= -0.003) return (lens(shifted(ray,-delta),true)-correction);
+    float distance_to_cut = ray.z-field.w;
+    if (distance_to_cut >= 0.00125) return (lens(shifted(ray,delta),false)+correction);
+    if (distance_to_cut <= -0.00125) return (lens(shifted(ray,-delta),true)-correction);
     return mix((lens(shifted(ray,delta),false)+correction),(lens(shifted(ray,-delta),true)-correction),
-               smoothstep(-0.003,0.003,-ray.z));
+               smoothstep(-0.00125,0.00125,-distance_to_cut));
 }
 
 void fragment() {

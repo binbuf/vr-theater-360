@@ -703,6 +703,26 @@ void test_formats() {
     const auto& flat = matcher.match(false,true,[](int, auto& a, auto& b) { a.fill(37); b.fill(41); });
     expect(flat.offset[0]==0 && flat.tangent[0]==0 && std::abs(flat.bias[0]-4)<0.001,
         "seek resets disparity and estimates smooth exposure on flat scene");
+    matcher.reset();
+    const auto obstruction = [](int, auto& a, auto& b) {
+        for (int i=0; i<int(a.size()); ++i) {
+            a[i] = b[i] = 5.0f*i;
+            if (std::abs(i-int(a.size()/2)) <= 1) a[i] += 100;
+        }
+    };
+    const auto& detour = matcher.match(false,false,obstruction);
+    expect(std::abs(detour.cut[0]) >= 2*camera::Seam::pitch &&
+           std::abs(detour.cut.front()-detour.cut.back()) <= 2*camera::Seam::pitch,
+           "route cyclic join around one-lens obstruction");
+    matcher.reset();
+    const auto& diverted = matcher.match(true,false,obstruction);
+    expect(std::abs(diverted.cut[0]) > camera::Seam::tile_feather &&
+           std::abs(diverted.cut[0])+std::abs(diverted.offset[0])+camera::Seam::tile_feather < 32 &&
+           camera::max_eac({1,0,0},diverted).blend == 0,
+           "moved MAX transition selects one copy and stays inside duplicated columns");
+    matcher.reset();
+    const auto& clear = matcher.match(false,false,ramps);
+    expect(clear.cut[0] == 0, "no previous cut after seek");
     const auto vr = detect_format("clip_VR180SBS.mp4", {}, 0, 0);
     expect(vr.projection == 1 && vr.stereo && vr.complete_hints, "combined VR180 prefix");
     expect(detect_format("tour_360LR.mp4", {}, 0, 0).complete_hints, "combined left-right");

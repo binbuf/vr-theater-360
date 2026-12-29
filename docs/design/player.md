@@ -16,7 +16,7 @@ Preserve [the fixed seats](adr/0001-fixed-seat-home.md) and the [screen and asse
 
 The Home tab and landing bar share a seat command. Show the active and pending seat. Load one panorama at a time and apply only the latest requested room. Keep the current room if loading fails. Switching seats preserves the media, position, playback intent, pause reasons, loop, projection, stereo and detection mode. It must never move an open panel or interrupt an immersive projection.
 
-Place the viewer at a seated adult eye height of 1.26 m in the baked room. Use the [measured screen dimensions and XR depth maps](adr/0003-seat-depth.md) for each seat. Reset flat zoom to the calibrated fit on a room change. Fit the per-eye aspect ratio inside the room's screen. Returning from immersive playback restores the selected room.
+Use a seated eye height of 1.26 m in native rooms and a standing eye height of 1.65 m in browser rooms. The flat browser camera uses a 60° vertical field of view. Use the runtime projection in VR. Use the [measured screen dimensions and XR depth maps](adr/0003-seat-depth.md) for each seat. Reset flat zoom to the calibrated fit on a room change. Fit the per-eye aspect ratio inside the room's screen. Returning from immersive playback restores the selected room.
 
 | Action | Effect |
 | --- | --- |

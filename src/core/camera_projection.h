@@ -46,9 +46,10 @@ struct Seam {
     static constexpr int rows = 384;
     static constexpr int tile_rows = rows / 4;
     static constexpr double pitch = 0.0025;
-    static constexpr double feather = 0.003;
+    static constexpr double feather = 0.00125;
+    static constexpr double tile_feather = 1.25;
     static constexpr double arc = std::numbers::pi/rows;
-    std::array<float, rows> offset{}, tangent{}, bias{};
+    std::array<float, rows> offset{}, tangent{}, bias{}, cut{};
     static double at(const std::array<float,rows>& values, double row, int base, int count, bool wrap) {
         const int i = int(row);
         const int j = i+1 < count ? i+1 : wrap ? 0 : i;
@@ -115,6 +116,12 @@ class SeamMatcher {
                 last[k] += std::abs(k-anchor)>2 ? 1e8f : float(penalty*(k-anchor)*(k-anchor));
         return int(std::min_element(last.begin(),last.end())-last.begin());
     }
+    int solve_strip(int base, int count) {
+        int k = solve(base,count);
+        if (count != Seam::rows) return k;
+        for (int i=count-1; i>0; --i) k = previous[i][k];
+        return solve(base,count,k);
+    }
 public:
     void reset() { valid = false; }
     template<class Profiles>
@@ -167,11 +174,7 @@ public:
         }
         const int count = max_layout ? Seam::tile_rows : Seam::rows;
         for (int base=0; base<Seam::rows; base+=count) {
-            int k = solve(base,count);
-            if (!max_layout) {
-                for (int i=count-1; i>0; --i) k = previous[i][k];
-                k = solve(base,count,k);
-            }
+            int k = solve_strip(base,count);
             for (int i=base+count-1; i>=base; --i) {
                 const float shift = unit*(k-radius);
                 history.offset[i] = valid ? std::lerp(history.offset[i],shift,0.45f) : shift;
@@ -195,13 +198,51 @@ public:
                 const int index = max_layout ? row/count*count+std::clamp(row%count+i,0,count-1)
                                              : (row+i+count)%count;
                 const float weight = float(6-std::abs(i))/36;
-                radial += weight*raw.offset[index];
+                // Keep foreground disparity local. A wide kernel across a
+                // depth edge superimposes both outlines at the join.
+                if (std::abs(i) <= 2) radial += float(3-std::abs(i))/9*raw.offset[index];
                 arc += weight*raw.tangent[index];
                 bias += weight*differences[index];
             }
             history.offset[row] = std::clamp(radial,-radius*unit,radius*unit);
             history.tangent[row] = arc;
             history.bias[row] = valid ? std::lerp(history.bias[row],bias,0.25f) : bias;
+        }
+        // Move the transition through low-disagreement pixels of the
+        // aligned overlap. Both samples must stay inside their own profile,
+        // including the feather, even for the largest allowed disparity.
+        for (int row=0; row<Seam::rows; ++row) {
+            const auto& a = front[!tangential ? row : (2*row+arc_steps[row]+samples)%samples];
+            const auto& b = rear[!tangential ? row : (2*row-arc_steps[row]+samples)%samples];
+            const float shift = history.offset[row]/unit;
+            const auto read = [](const Profile& profile, float x) {
+                const int n = int(x);
+                return std::lerp(profile[n],profile[n+1],x-float(n));
+            };
+            for (int k=0; k<states; ++k) {
+                const int d = k-radius;
+                if (float(std::abs(d))+std::abs(shift)>extent-2) {
+                    costs[row][k] = 1e6f;
+                    continue;
+                }
+                float cost = 0;
+                for (int j=-1; j<=1; ++j) {
+                    const float x = float(extent+d+j);
+                    const float error = read(a,x+shift)-read(b,x-shift)+history.bias[row];
+                    cost += (j==0 ? 0.5f : 0.25f)*std::min(std::abs(error),80.0f);
+                }
+                costs[row][k] = cost + 0.32f*std::abs(float(d));
+                if (valid) costs[row][k] += 0.8f*std::abs(float(d)-history.cut[row]/unit);
+            }
+        }
+        for (int base=0; base<Seam::rows; base+=count) {
+            int k = solve_strip(base,count);
+            for (int i=base+count-1; i>=base; --i) {
+                const float cut = unit*(k-radius);
+                const float limit = unit*(extent-2)-std::abs(history.offset[i]);
+                history.cut[i] = std::clamp(valid ? std::lerp(history.cut[i],cut,0.5f) : cut,-limit,limit);
+                k = previous[i][k];
+            }
         }
         valid = true;
         return history;
@@ -278,9 +319,10 @@ inline Footprint max_eac(Ray ray, const Seam& seam = {}) {
     const double shift = Seam::at(seam.offset,row,tile*Seam::tile_rows,Seam::tile_rows,false)*weight;
     const double bias = Seam::at(seam.bias,row,tile*Seam::tile_rows,Seam::tile_rows,false)*weight/2;
     const Pixel left{start+x+shift,y,track}, right{start+x+64-shift,y,track};
-    if (d <= -3) return {left,{},0,bias};
-    if (d >= 3) return {right,{},0,-bias};
-    const double blend = Seam::smooth(0.5+d/6);
+    const double distance = d-Seam::at(seam.cut,row,tile*Seam::tile_rows,Seam::tile_rows,false);
+    if (distance <= -Seam::tile_feather) return {left,{},0,bias};
+    if (distance >= Seam::tile_feather) return {right,{},0,-bias};
+    const double blend = Seam::smooth(0.5+distance/(2*Seam::tile_feather));
     return {left,right,blend,bias*(1-2*blend)};
 }
 
@@ -323,11 +365,14 @@ inline Footprint dual_lens(Ray ray, const std::array<Model, 2>& lenses, const Se
     const int track = ray.z < 0;
     if (std::abs(ray.z) >= 0.16) return {lenses[track].project(ray, track), {}, 0};
     const double row = Seam::ring(ray);
-    const double blend = Seam::smooth(0.5-ray.z/(2*Seam::feather));
+    const double distance = ray.z-Seam::at(seam.cut,row,0,Seam::rows,true);
+    const double blend = Seam::smooth(0.5-distance/(2*Seam::feather));
     const double bias = Seam::at(seam.bias,row,0,Seam::rows,true)*
         (1-Seam::smooth(std::abs(ray.z)/0.16))*(0.5-blend);
-    if (std::abs(ray.z) >= Seam::feather)
-        return {lenses[track].project(seam.aligned(ray,track,row),track),{},0,bias};
+    if (std::abs(distance) >= Seam::feather) {
+        const int side = distance < 0;
+        return {lenses[side].project(seam.aligned(ray,side,row),side),{},0,bias};
+    }
     return {lenses[0].project(seam.aligned(ray,0,row),0), lenses[1].project(seam.aligned(ray,1,row),1),
             blend,bias};
 }

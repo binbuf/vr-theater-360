@@ -147,8 +147,11 @@ inline const Seam& align_seam(SeamMatcher& matcher, const Recording& rec,
             const double y = (row%Seam::tile_rows)*1343.0/(Seam::tile_rows-1);
             for (int i=-half; i<=half; ++i) {
                 const double x = (tile%2 ? 2720 : 0)+655.5+std::clamp(i*2.0,-31.5,31.5);
-                left[i+half] = luma({x,y,tile/2});
-                right[i+half] = luma({x+64,y,tile/2});
+                const auto strip = [&](double u) {
+                    return (luma({u,y-4,tile/2})+luma({u,y,tile/2})+luma({u,y+4,tile/2}))/3;
+                };
+                left[i+half] = strip(x);
+                right[i+half] = strip(x+64);
             }
             return;
         }
@@ -164,11 +167,18 @@ inline const Seam& align_seam(SeamMatcher& matcher, const Recording& rec,
             };
             const auto mid = project(0), lo = project(-half*Seam::pitch), hi = project(half*Seam::pitch);
             auto& values = track ? right : left;
+            // Average across the strip represented by this row. A single
+            // pixel line aliases fine detail and can miss narrow edges.
+            const double dx = -(mid.y-1919.5)*0.005;
+            const double dy = (mid.x-1919.5)*0.005;
             for (int i=-half; i<=half; ++i) {
                 const double t = double(i)/half;
                 const double u = t*(t-1)*0.5, v = t*(t+1)*0.5;
-                values[i+half] = luma({mid.x+u*(lo.x-mid.x)+v*(hi.x-mid.x),
-                                      mid.y+u*(lo.y-mid.y)+v*(hi.y-mid.y),track});
+                const double x = mid.x+u*(lo.x-mid.x)+v*(hi.x-mid.x);
+                const double y = mid.y+u*(lo.y-mid.y)+v*(hi.y-mid.y);
+                const float value = luma({x,y,track});
+                values[i+half] = rec.osmo ? value :
+                    (value+luma({x-dx,y-dy,track})+luma({x+dx,y+dy,track}))/3;
             }
         }
     });

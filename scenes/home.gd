@@ -3,6 +3,8 @@ extends WorldEnvironment
 signal room_changed(index: int)
 
 const ROOMS: Array[String] = ["theater", "living", "patio"]
+const STANDING_EYE := 1.65
+const SEATED_EYE := 1.26
 ## Screen width, centre above the viewer and viewing distance, in Blender metres.
 const SCREENS: Array[Vector3] = [
 	Vector3(3.92, 0.388, 4.16),
@@ -24,13 +26,20 @@ var _path: String = ""
 @onready var video: VideoNode = $"../VideoNode"
 
 
+func _screen(index: int) -> Vector3:
+	var screen := SCREENS[index]
+	if OS.has_feature("web"):
+		screen.y -= STANDING_EYE - SEATED_EYE
+	return screen
+
+
 func _ready() -> void:
 	_room_energy = environment.background_energy_multiplier
 	if core == null:
 		core = HomeCoreAdapter.new()
 	var screens := PackedVector3Array()
-	for screen in SCREENS:
-		screens.append(screen)
+	for index in SCREENS.size():
+		screens.append(_screen(index))
 	core.configure(screens, -1)
 	set_process(false)
 
@@ -42,7 +51,7 @@ func set_immersive(active: bool) -> void:
 		_room_fade.kill()
 	environment.background_mode = Environment.BG_SKY
 	if _backdrop != null:
-		_backdrop.show()
+		_backdrop.visible = get_viewport().use_xr
 	var energy := 0.0 if active else _room_energy
 	_room_fade = create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	_room_fade.tween_method(_set_brightness, environment.background_energy_multiplier, energy, 0.25)
@@ -90,7 +99,9 @@ func _start_load(serial: int, index: int) -> void:
 		core.observe_room_loaded(serial, index, false)
 		_drain_core_commands()
 		return
-	var tier := "mobile" if OS.has_feature("web") or OS.has_feature("mobile") else "desktop"
+	var tier := "mobile" if OS.has_feature("mobile") else "desktop"
+	if OS.has_feature("web"):
+		tier = "standing"
 	_path = "res://assets/home/%s/%s.jpg" % [tier, ROOMS[index]]
 	if room == -1 or OS.has_feature("web"):
 		var panorama := load(_path) as Texture2D
@@ -153,19 +164,29 @@ func _position_backdrop() -> void:
 func _apply(index: int, panorama: Texture2D) -> void:
 	var sky := environment.sky.sky_material as PanoramaSkyMaterial
 	sky.panorama = panorama
-	if get_viewport().use_xr and _backdrop == null:
-		_create_backdrop()
-	if _backdrop != null:
-		var depth := load("res://assets/home/depth/%s.png" % ROOMS[index]) as Texture2D
-		_seat_material.set_shader_parameter(&"seat_depth", depth)
-		_seat_material.set_shader_parameter(&"panorama", panorama)
-		_set_brightness(environment.background_energy_multiplier)
-		_backdrop.visible = environment.background_mode == Environment.BG_SKY
 	room = index
-	video.set_screen(SCREENS[index])
+	set_xr_backdrop(get_viewport().use_xr)
+	video.set_screen(_screen(index))
 	room_changed.emit(room)
 	if video.get_projection() == VideoNode.SURFACES.PLANE:
 		recenter()
+
+
+func set_xr_backdrop(enabled: bool) -> void:
+	# WebXR can start after the flat room has already loaded.
+	if not enabled or room < 0:
+		if _backdrop != null:
+			_backdrop.hide()
+		return
+	if _backdrop == null:
+		_create_backdrop()
+	var tier := "standing" if OS.has_feature("web") else "depth"
+	var depth := load("res://assets/home/%s/%s.png" % [tier, ROOMS[room]]) as Texture2D
+	var sky := environment.sky.sky_material as PanoramaSkyMaterial
+	_seat_material.set_shader_parameter(&"seat_depth", depth)
+	_seat_material.set_shader_parameter(&"panorama", sky.panorama)
+	_set_brightness(environment.background_energy_multiplier)
+	_backdrop.visible = environment.background_mode == Environment.BG_SKY
 
 
 func recenter() -> void:
@@ -173,7 +194,7 @@ func recenter() -> void:
 	if camera == null:
 		return
 	if not get_viewport().use_xr:
-		camera.rotation = Vector3(0.045, 0, 0)
+		camera.rotation = Vector3.ZERO if OS.has_feature("web") else Vector3(0.045, 0, 0)
 	var yaw := camera.global_rotation.y
 	# Godot places the texture seam at -Z. Blender renders forward at U = 0.5.
 	environment.sky_rotation = Vector3(0, core.sky_yaw_for_camera_yaw(yaw), 0)

@@ -30,7 +30,9 @@ Read the X4 directory, calibration and timed motion trailer off the main thread.
 
 Estimate disparity from the original luma planes on the decode worker. Compare short radial profiles at 384 points around the lens ring, or 96 rows per MAX side tile. For the Osmo also search small angular offsets along the ring. Dynamic programming penalizes abrupt changes, closes the ring and keeps MAX faces independent. Smooth the field spatially and temporally. Clear temporal history on seek or loop. Estimate a limited exposure correction from the residual.
 
-Publish the field with the corresponding frame pair. Interpolate it in camera coordinates, warp the views symmetrically and taper the correction away from the join. The dual-lens smooth transition spans about 0.34° (7.3 pixels at 7680 pixels per turn). MAX uses six tile pixels. The offline exporter uses the same matcher and projection rules. This is a bounded approximation. Near objects, occlusions, exposure changes and fast motion can still leave a step or local distortion.
+For X4 and MAX, average three lines across each strip before comparing profiles. Smooth the disparity over a shorter distance than exposure to preserve local depth changes. A second path search moves the transition toward pixels where aligned luma agrees. Penalize distance from the centre, changes along the join and movement from the previous frame. Constrain the path and shift together to keep the feather inside the available overlap. This cannot reconstruct a surface hidden from one lens.
+
+Publish the field with the corresponding frame pair. Interpolate it in camera coordinates, warp the views symmetrically and taper the correction away from the join. The dual-lens smooth transition spans about 0.14° (3.1 pixels at 7680 pixels per turn). MAX uses 2.5 tile pixels. The offline exporter uses the same matcher and projection rules. This is a bounded approximation. Near objects, occlusions, exposure changes and fast motion can still leave a step or local distortion.
 
 ## Texture transport and projection
 

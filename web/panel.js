@@ -27,17 +27,28 @@ window.VRPanel = (() => {
       #player-tools p,#player-tools li {margin:6px 0;color:#dadce2}
       #player-tools code {user-select:all;color:#fff;background:#101216;padding:2px 4px;overflow-wrap:anywhere}
       #player-tools #problem {color:#ffcfab}
+      #player-tools #start div {display:flex;gap:10px;flex-wrap:wrap;margin-top:20px}
+      #player-tools #start p {margin-top:12px}
+      #player-tools #controllers {color:#dadce2;max-width:32em}
     </style>
     <strong role="status" hidden></strong>
+    <span id="controllers" role="status" hidden></span>
     <button id="xr" class="primary" hidden>Enter VR</button>
     <button id="help" aria-haspopup="dialog">Help</button>
-    <dialog aria-labelledby="help-title">
+    <dialog id="start" aria-labelledby="start-title">
+      <h2 id="start-title">Start in VR?</h2>
+      <p>Wake your controllers, then choose <b>Enter VR</b> and allow headset access.</p>
+      <p>To pick a local file first, stay on screen. You can enter VR at any time.</p>
+      <div><button id="start-vr" class="primary">Enter VR</button><button id="flat">Stay on screen</button></div>
+    </dialog>
+    <dialog id="player-help" aria-labelledby="help-title">
       <header><h2 id="help-title">Player help</h2><button id="dismiss">Close</button></header>
       <p id="problem" role="alert" hidden></p>
       <section id="headset">
         <h3>VR headset</h3>
         <p id="availability" role="status"></p>
-        <p>Open your media first. Choose <b>Enter VR</b> and allow the browser’s VR request. Use the headset’s system menu or <b>Exit VR</b> on the monitor to return.</p>
+        <p>Choose <b>Enter VR</b> and allow headset access. Squeeze the grip or click a thumbstick to show controls, point and pull the trigger to select, or squeeze the grip to switch hands.</p>
+        <p>If the controllers disappear, close the system overlay and wake them. Check tracking on the monitor. If needed, choose <b>Exit VR</b>, connect the controllers in your XR runtime and enter again.</p>
         <button id="retry">Check again</button>
       </section>
       <section id="camera-help">
@@ -53,14 +64,16 @@ window.VRPanel = (() => {
     </dialog>`;
   document.body.append(root);
   const get = selector => root.querySelector(selector);
-  const xr = get('#xr'), help = get('#help'), dialog = get('dialog');
+  const xr = get('#xr'), help = get('#help'), dialog = get('#player-help');
+  const start = get('#start'), controllers = get('#controllers');
   const status = get('strong'), availability = get('#availability');
   const canvas = document.getElementById('canvas');
   const edge = /Edg\//.test(navigator.userAgent);
   get('#angle').textContent = (edge ? 'edge' : 'chrome')+'://flags/#use-angle';
 
   let available = false, active = false, pending = false, serial = 0;
-  let enabled = false, action, deferredHelp = '';
+  let enabled = false, action, deferredHelp = '', startup = true;
+  let session = null;
   function show(message='', camera=false) {
     if (active || pending) {
       deferredHelp = message;
@@ -72,25 +85,28 @@ window.VRPanel = (() => {
     get('#headset').hidden = camera;
     get('#camera-help').hidden = !camera && !!message;
     if (document.pointerLockElement) document.exitPointerLock();
+    if (start.open) start.close();
     if (!dialog.open) dialog.showModal();
     dialog.scrollTop = 0;
   }
   get('#dismiss').onclick = () => dialog.close();
   dialog.onclose = () => canvas.focus();
   dialog.onkeydown = event => event.stopPropagation();
+  start.onkeydown = event => event.stopPropagation();
+  start.onclose = () => canvas.focus();
+  get('#flat').onclick = () => start.close();
   help.onclick = () => show();
 
   function render() {
     root.classList.toggle('active',active);
     help.hidden = active || pending;
     status.hidden = !active;
+    controllers.hidden = !active;
     xr.hidden = !available && !active && !pending;
     xr.disabled = pending;
     xr.textContent = active ? 'Exit VR' : pending ? 'Starting VR…' : 'Enter VR';
   }
-  async function probe() {
-    if (pending || active) return;
-    const id = ++serial;
+  async function checkSupport() {
     let supported = false;
     let info;
     if (!isSecureContext) info = 'Open this player over HTTPS or localhost to use VR.';
@@ -103,22 +119,61 @@ window.VRPanel = (() => {
         info = 'Could not check WebXR. Check this site’s VR permissions and try again.';
       }
     }
+    return {supported,info};
+  }
+  async function probe() {
+    if (pending || active) return;
+    const id = ++serial;
+    const {supported,info} = await checkSupport();
     if (id!==serial || active || pending) return;
     available = supported;
     availability.textContent = info;
     render();
+    if (startup && supported && !dialog.open) start.showModal();
+    if (!supported && start.open) start.close();
+    startup = false;
   }
   get('#retry').onclick = probe;
-  xr.onclick = () => {
+  xr.onclick = get('#start-vr').onclick = async () => {
+    if (start.open) start.close();
     canvas.focus();
     if (active) return action('exit');
     if (!available || pending) return;
     ++serial;
     pending = true;
     render();
-    // Keep the browser's transient user activation through initialize().
+    const {supported,info} = await checkSupport();
+    available = supported;
+    availability.textContent = info;
+    if (!supported || navigator.userActivation?.isActive === false) {
+      pending = false;
+      render();
+      show(supported ? 'The browser needs a fresh click. Choose Enter VR again.' : info);
+      return;
+    }
     action('enter');
   };
+
+  // Godot 4.8 registers inputs only from inputsourceschange, adding before
+  // removing. A preconnected source or a same-hand replacement can be missed.
+  // Reconcile the engine's slots with the live list after its event handler.
+  function syncSources() {
+    if (!session || session !== GodotWebXR.session) return;
+    const slots = GodotWebXR.input_sources;
+    const current = Array.from(session.inputSources);
+    for (const source of slots) {
+      if (source && !current.includes(source)) GodotWebXR.removeInputSource(source);
+    }
+    for (const source of current) {
+      if (!slots.includes(source)) GodotWebXR.addInputSource(source);
+    }
+    // A single controller with no handedness gets a numbered tracker.
+    const extra = slots.flatMap((source,i) =>
+      i>=2 && source?.targetRayMode==='tracked-pointer' ? [i] : []);
+    const right = slots[1] ? 1 : extra.shift() ?? 1;
+    const left = slots[0] ? 0 : extra.shift() ?? 0;
+    action('sources',left,right);
+  }
   return {
     init(callback,hasInterface) {
       action = callback;
@@ -132,7 +187,18 @@ window.VRPanel = (() => {
       probe();
     },
     cameraHelp(message) { show(message,true); },
+    tracking(left,right) {
+      controllers.textContent = left && right ? 'Both controllers tracked' :
+        left ? 'Left controller tracked' : right ? 'Right controller tracked' :
+        'Waiting for controllers. Wake them and close any system overlay.';
+    },
     visibility(state) {
+      if (!active) {
+        this.tracking(false,false);
+        session = GodotWebXR.session;
+        session.addEventListener('inputsourceschange',syncSources);
+      }
+      syncSources();
       pending = false;
       active = true;
       const hidden = state==='hidden' || (!state && document.hidden);
@@ -142,6 +208,8 @@ window.VRPanel = (() => {
       return !hidden;
     },
     finish(error) {
+      session?.removeEventListener('inputsourceschange',syncSources);
+      session = null;
       active = pending = false;
       render();
       canvas.focus();

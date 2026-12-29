@@ -32,6 +32,27 @@ class ScrollSwitch:
 				time_to_trigger = 0.1
 		state = b
 
+# WebXR can deliver select/squeeze without an xr-standard gamepad. Latch
+# short taps through one frame and merge with pressure before detecting edges.
+class WebHand:
+	const SELECT := 1
+	const SQUEEZE := 2
+	var source: int
+	var held := 0
+	var tapped := 0
+
+	func _init(id: int) -> void:
+		source = id
+
+	func clear() -> void:
+		held = 0
+		tapped = 0
+
+	func sample() -> int:
+		var buttons := held | tapped
+		tapped = 0
+		return buttons
+
 const Home = preload("res://scenes/home.gd")
 const Landing = preload("res://scenes/landing.gd")
 
@@ -53,6 +74,10 @@ var _xr_interface: XRInterface
 var _web_panel: Variant
 var _web_callback: Variant
 var _web_center_pending := false
+var _web_left := WebHand.new(0)
+var _web_right := WebHand.new(1)
+var _web_tracking := -1
+var _web_focused := false
 var _primary_axis: StringName = &"primary"
 var _secondary_axis: StringName = &"secondary"
 
@@ -198,8 +223,14 @@ func _activate_rig() -> void:
 
 
 func _setup_web() -> void:
+	var flat := $FlatView as Camera3D
+	flat.position.y = Home.STANDING_EYE
+	# About 91.5 degrees horizontally at 16:9. WebXR supplies its own
+	# calibrated projection for each eye, independent of this flat camera.
+	flat.fov = 60.0
 	var js := Engine.get_singleton("JavaScriptBridge")
-	js.call("eval", FileAccess.get_file_as_string("res://web/panel.js"), true)
+	# Engine scope gives the panel access to the current GodotWebXR session.
+	js.call("eval", FileAccess.get_file_as_string("res://web/panel.js"), false)
 	_web_panel = js.call("get_interface", "VRPanel")
 	_web_callback = js.call("create_callback", _web_action)
 	_xr_interface = XRServer.find_interface("WebXR")
@@ -213,6 +244,10 @@ func _setup_web() -> void:
 		_xr_interface.connect("session_ended", _web_ended)
 		_xr_interface.connect("visibility_state_changed", _web_visibility)
 		_xr_interface.connect("reference_space_reset", _web_recenter)
+		_xr_interface.connect("selectstart", _web_button.bind(WebHand.SELECT, true))
+		_xr_interface.connect("selectend", _web_button.bind(WebHand.SELECT, false))
+		_xr_interface.connect("squeezestart", _web_button.bind(WebHand.SQUEEZE, true))
+		_xr_interface.connect("squeezeend", _web_button.bind(WebHand.SQUEEZE, false))
 		_primary_axis = &"thumbstick"
 		_secondary_axis = &"touchpad"
 	_web_panel.init(_web_callback, _xr_interface != null)
@@ -227,6 +262,32 @@ func _web_action(args: Array) -> void:
 			_exit_player()
 		"visibility":
 			_web_visibility()
+		"sources":
+			if _use_vr:
+				_bind_source(_web_left, vr_stuff.get_node("XROrigin3D/LeftHand") as XRController3D, int(args[1]))
+				_bind_source(_web_right, vr_stuff.get_node("XROrigin3D/RightHand") as XRController3D, int(args[2]))
+
+
+func _bind_source(input: WebHand, hand: XRController3D, id: int) -> void:
+	input.clear()
+	input.source = id
+	if id < 2:
+		hand.tracker = &"left_hand" if id == 0 else &"right_hand"
+	else:
+		hand.tracker = StringName("tracker_%d" % id)
+
+
+func _web_button(id: int, button: int, pressed: bool) -> void:
+	if not _use_vr or not _web_focused:
+		return
+	var input := _web_left if id == _web_left.source else _web_right
+	if input.source != id:
+		return
+	if pressed:
+		input.held |= button
+		input.tapped |= button
+	else:
+		input.held &= ~button
 
 
 func _exit_player() -> void:
@@ -239,6 +300,9 @@ func _exit_player() -> void:
 
 func _web_started() -> void:
 	_activate_rig()
+	if str(_xr_interface.get("reference_space_type")) == "local":
+		(vr_stuff.get_node("XROrigin3D") as XROrigin3D).position.y = Home.STANDING_EYE
+	home.set_xr_backdrop(true)
 	_menu.call("set_web_xr", true)
 	landing.hide()
 	_web_visibility()
@@ -253,6 +317,9 @@ func _web_recenter() -> void:
 func _web_visibility() -> void:
 	if _use_vr:
 		var state := str(_xr_interface.get("visibility_state"))
+		_web_focused = state == "visible" or state.is_empty()
+		if not _web_focused:
+			menu_view.cancel_pointer()
 		video_node.set_presence(bool(_web_panel.visibility(state)))
 
 
@@ -264,12 +331,17 @@ func _web_ended() -> void:
 	if not _use_vr:
 		return
 	_use_vr = false
+	_web_focused = false
+	_web_tracking = -1
+	_web_left.clear()
+	_web_right.clear()
 	_web_center_pending = false
 	# In Godot 4.8 disabling XR resets the viewport's view count but can
 	# leave its stereo framebuffer allocated. Resize while it still has two views.
 	var size := DisplayServer.window_get_size()
 	RenderingServer.viewport_set_size(get_viewport().get_viewport_rid(), size.x, size.y, 1)
 	get_viewport().use_xr = false
+	home.set_xr_backdrop(false)
 	menu_view.cancel_pointer()
 	menu_view.pointer = null
 	_menu.call("set_web_xr", false)
@@ -314,10 +386,12 @@ func _on_right_btn_pressed(btn: String) -> void:
 
 
 func on_vr_button_pressed(_hand: Node, button: String) -> void:
+	if OS.has_feature("web") and not _web_focused:
+		return
 	if button == "by_button":
 		_perform_action("menu_back")
 		return
-	if button in ["menu_button", "select_button"] or (OS.has_feature("web") and button == "thumbstick_click"):
+	if button in ["menu_button", "select_button"] or (OS.has_feature("web") and button in ["thumbstick_click", "touchpad_click"]):
 		_perform_action("menu_toggle")
 		return
 	if button == "ax_button":
@@ -375,6 +449,25 @@ func _is_menu_dialog_open() -> bool:
 	return false
 
 
+func _web_update_hands(left: XRController3D, right: XRController3D) -> void:
+	# A pose can already exist before the scene connects tracking_changed.
+	left.visible = _web_focused and left.get_has_tracking_data()
+	right.visible = _web_focused and right.get_has_tracking_data()
+	var tracked := int(left.visible) | (int(right.visible) << 1)
+	if tracked == _web_tracking:
+		return
+	_web_tracking = tracked
+	_web_panel.tracking(left.visible, right.visible)
+	if not left.visible:
+		_web_left.clear()
+	if not right.visible:
+		_web_right.clear()
+	if not menu_hand.visible:
+		menu_view.cancel_pointer()
+		if tracked:
+			switch_hand(left if left.visible else right)
+
+
 func _process(delta: float) -> void:
 	if _web_center_pending and _use_vr:
 		_web_center_pending = false
@@ -382,7 +475,7 @@ func _process(delta: float) -> void:
 		if is_menu_open() or video_node.current_file.is_empty():
 			show_menu()
 	var scrub_axis := 0.0
-	if not is_menu_open():
+	if not is_menu_open() and (_web_panel == null or not _use_vr or _web_focused):
 		scrub_axis = _get_scrub_axis()
 	var scrub_dir := 0
 	if scrub_axis != 0.0:
@@ -393,15 +486,23 @@ func _process(delta: float) -> void:
 		var ts := 0.1
 		var left_hand := vr_stuff.get_node("XROrigin3D/LeftHand") as XRController3D
 		var right_hand := vr_stuff.get_node("XROrigin3D/RightHand") as XRController3D
+		var left_buttons := 0
+		var right_buttons := 0
+		if _web_panel != null:
+			_web_update_hands(left_hand, right_hand)
+			if not _web_focused:
+				return
+			left_buttons = _web_left.sample() if left_hand.visible else 0
+			right_buttons = _web_right.sample() if right_hand.visible else 0
 		var left_joystick: Vector2 = left_hand.get_vector2(_primary_axis)
 		var right_joystick: Vector2 = right_hand.get_vector2(_primary_axis)
 
-		vr_left_trigger.update(left_hand.get_float("trigger") > ts)
-		vr_right_trigger.update(right_hand.get_float("trigger") > ts)
-		vr_left_grip.update(left_hand.get_float("grip") > GRIP_THRESHOLD)
-		vr_right_grip.update(right_hand.get_float("grip") > GRIP_THRESHOLD)
+		vr_left_trigger.update(left_hand.get_float("trigger") > ts or (left_buttons & WebHand.SELECT) != 0)
+		vr_right_trigger.update(right_hand.get_float("trigger") > ts or (right_buttons & WebHand.SELECT) != 0)
+		vr_left_grip.update(left_hand.get_float("grip") > GRIP_THRESHOLD or (left_buttons & WebHand.SQUEEZE) != 0)
+		vr_right_grip.update(right_hand.get_float("grip") > GRIP_THRESHOLD or (right_buttons & WebHand.SQUEEZE) != 0)
 		if menu_hand != null:
-			vr_menu_trigger.update(menu_hand.get_float("trigger") > ts)
+			vr_menu_trigger.update(vr_left_trigger.state if menu_hand == left_hand else vr_right_trigger.state)
 		vr_scroll_up.update(left_joystick.y > 0.5 or right_joystick.y > 0.5, delta)
 		vr_scroll_down.update(left_joystick.y < -0.5 or right_joystick.y < -0.5, delta)
 
@@ -422,6 +523,10 @@ func _process(delta: float) -> void:
 			if vr_right_grip.event == Switch.PRESSED:
 				switch_hand(right_hand)
 				_pulse(right_hand, 0.5)
+		elif _web_panel != null and (vr_left_grip.event == Switch.PRESSED or vr_right_grip.event == Switch.PRESSED):
+			# Some WebXR profiles expose only select and squeeze.
+			switch_hand(left_hand if vr_left_grip.event == Switch.PRESSED else right_hand)
+			show_menu()
 		else:
 			if absf(left_joystick.y) > 0.1 and absf(left_joystick.y) >= absf(left_joystick.x):
 				add_volume_percent(left_joystick.y * JOYSTICK_VOLUME_RATE * delta, left_hand)

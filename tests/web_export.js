@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const {PNG} = require('pngjs');
 const path = require('node:path');
 const http = require('node:http');
-const {installRuntime,checkPanel,checkXR} = require('./web_xr.js');
+const {installRuntime,checkPanel,checkXR,checkStartup} = require('./web_xr.js');
 const dir = path.resolve(process.argv[2] || 'build/web/release');
 const server = http.createServer((req,res) => {
   const file = path.basename(new URL(req.url, 'http://localhost').pathname);
@@ -60,7 +60,7 @@ const server = http.createServer((req,res) => {
       bridge.openCamera=path=>window.movie=open(path);
     });
     const badPicker=page.waitForEvent('filechooser',{timeout:6000});
-    await click(495,371);
+    await click(445,348);
     const invalid=await badPicker;
     const accept=await invalid.element().getAttribute('accept');
     if (!accept.includes('.insv') || !accept.includes('.360')) throw Error('Missing camera picker');
@@ -74,7 +74,7 @@ const server = http.createServer((req,res) => {
     if (process.argv.length>3) {
       for (const file of process.argv.slice(3)) {
         const picker=page.waitForEvent('filechooser',{timeout:6000});
-        await click(495,371);
+        await click(445,348);
         const input=await picker;
         await input.setFiles(path.resolve(file));
         await page.waitForFunction(()=>window.movie && (window.movie.error || window.movie.shown>5 && window.movie.position>1),null,{timeout:30000});
@@ -115,7 +115,7 @@ const server = http.createServer((req,res) => {
     }
     for(const kind of [2,1]) {
       const picker = page.waitForEvent('filechooser',{timeout:5000});
-      await click(495,371); // Add file in the Files tab
+      await click(445,348); // Add file in the Files tab
       const input=await picker;
 
       await input.setFiles(kind===2 ? path.resolve('icon.png') : {name:'test.ogv',mimeType:'video/ogg',buffer:Buffer.from(fs.readFileSync('tests/fixtures/test_clip.ogv.b64','ascii'),'base64')});
@@ -131,6 +131,9 @@ const server = http.createServer((req,res) => {
     await page.addInitScript(installRuntime);
     await page.reload();
     await page.waitForFunction(()=>window.VRPlayerBridge?.ready);
+    await page.locator('#start[open]').waitFor({timeout:6000});
+    await shot('start-vr');
+    await page.locator('#flat').click();
     await wait(1600);
     await click(780,665);
     await shot('reloaded');
@@ -141,7 +144,7 @@ const server = http.createServer((req,res) => {
       }
     }
     const picker = page.waitForEvent('filechooser', {timeout:5000});
-    await click(495,371);
+    await click(445,348);
     await (await picker).setFiles({name:'sample_VR180_SBS.png',mimeType:'image/png',buffer:PNG.sync.write(pattern)});
     await wait(1500);
     const preview = PNG.sync.read(await shot('vr180'));
@@ -154,6 +157,7 @@ const server = http.createServer((req,res) => {
     await wait(700);
     const flat = PNG.sync.read(await shot('after-xr'));
     if (flat.data[(360*flat.width+640)*4]<240) throw Error('Flat camera not restored');
+    await checkStartup(page);
   } finally { await browser.close();server.close(); }
   if(errors.length)throw Error(errors[0]);
 })().catch(e=>{console.error(e.message);process.exit(1);});

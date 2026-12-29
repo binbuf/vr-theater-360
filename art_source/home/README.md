@@ -27,3 +27,16 @@ foreach ($room in 'theater', 'living', 'patio') {
 Regenerate the depth PNG alongside each colour render. The material in `material/seat.gdshader` reads a lossless linear sample of `0.32 / distance_in_metres` from the 1024 × 512 Cycles depth pass. Use the same depth map for both tiers. Keep `assets/home/depth/*` in XR exports.
 
 Run `godot --headless --path ../.. --import`. Inspect all three screens with a flat 16:9 image and look behind the seat to check the seam. Export all resources with `assets/home/desktop/*` excluded for Android and Web, or `assets/home/mobile/*` excluded for desktop. These paths are resolved dynamically. Keep the matching tier in each package.
+
+## Standing browser rooms
+
+For the browser, run the same builder with `standing` to set the camera at 1.65 m. Keep the physical screens in place and subtract the 0.39 m eye-height difference when computing their offsets. These files replace both seated tiers and their depth maps in the Web export.
+
+```powershell
+foreach ($room in 'theater', 'living', 'patio') {
+    blender -b --factory-startup -P build.py -- $room 1024 1 standing depth
+    blender -b --factory-startup -P build.py -- $room 4096 64 standing
+    Copy-Item "cache/${room}-standing.png" "../../assets/home/standing/$room.png" -Force
+    Copy-Item "cache/${room}-standing4096.jpg" "../../assets/home/standing/$room.jpg" -Force
+}
+```

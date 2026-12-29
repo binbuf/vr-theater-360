@@ -154,11 +154,13 @@ to file size. Reload clears the session. Open **Help** for troubleshooting. On W
 HEVC fails despite graphics acceleration, check `chrome://flags/#use-angle` or
 `edge://flags/#use-angle`, select **Default** instead of D3D11 WARP and relaunch.
 
-On HTTPS or localhost the player checks for immersive VR at launch and on device changes.
-Open your media, choose **Enter VR** and approve the browser request. **Help → Check again**
-rechecks availability. The monitor shows session status and **Exit VR**. A hidden headset
-session pauses playback by default if the runtime reports it. The browser cannot determine
-whether you are wearing a headset before entering VR. See [browser VR](docs/design/adr/0007-browser-vr.md).
+On HTTPS or localhost, **Start in VR?** appears when the browser reports immersive VR at launch.
+Wake your controllers and choose **Enter VR** to check again and request access, or **Stay on screen**
+to open files first. **Help → Check again** retries detection. While in VR the monitor shows
+controller tracking, session status and **Exit VR**. Squeeze a grip or click a thumbstick to open
+controls, squeeze to move the pointer to that hand and pull the trigger to select. A hidden session
+pauses playback by default if the runtime reports it. Browsers cannot detect headset wear before entry.
+See [browser VR](docs/design/adr/0007-browser-vr.md).
 
 ### Releases
 

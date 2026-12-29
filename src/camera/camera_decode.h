@@ -3,7 +3,7 @@
 #include "camera_timing.h"
 #include <godot_cpp/variant/packed_byte_array.hpp>
 #include <godot_cpp/variant/vector2.hpp>
-#include <godot_cpp/variant/packed_vector3_array.hpp>
+#include <godot_cpp/variant/packed_vector4_array.hpp>
 #include <atomic>
 #include <condition_variable>
 #include <cstring>
@@ -20,7 +20,7 @@ namespace vrplayer::camera {
 
 struct FramePair {
     std::array<godot::PackedByteArray, 4> planes;
-    godot::PackedVector3Array seam;
+    godot::PackedVector4Array seam;
     bool left_chroma = false;
     Ray down{};
     double pts = 0;
@@ -309,7 +309,7 @@ class CameraDecoder {
         if (pair.seam.size() != Seam::rows) pair.seam.resize(Seam::rows);
         auto* values = pair.seam.ptrw();
         for (int i=0; i<Seam::rows; ++i)
-            values[i] = godot::Vector3(seam.offset[i],seam.tangent[i],seam.bias[i]);
+            values[i] = godot::Vector4(seam.offset[i],seam.tangent[i],seam.bias[i],seam.cut[i]);
         last = time;
         ++out.tail;
     }

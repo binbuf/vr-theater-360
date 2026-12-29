@@ -6,13 +6,15 @@ A sky puts nearby furniture at optical infinity. Matching it with a 750 m movie 
 
 ## Calibration
 
-The camera sits above the middle seat at 1.26 m from the floor. One Godot unit is one metre. These values are measured from the eye point to the screen centre in the [Blender set](../../../art_source/home/README.md).
+The native camera sits above the middle seat at 1.26 m from the floor. One Godot unit is one metre. These values are measured from the eye point to the screen centre in the [Blender set](../../../art_source/home/README.md).
 
 | Seat | Screen width | Centre above eyes | Forward distance |
 | --- | ---: | ---: | ---: |
 | Theater | 3.92 m | 0.388 m | 4.16 m |
 | Living room | 2.48 m | 0.244 m | 3.744 m |
 | Pool patio | 5.68 m | 0.828 m | 7.848 m |
+
+The browser uses a separate standing render and matching depth map at 1.65 m, an assumed eye height for a roughly 1.76 m adult man. Subtract 0.39 m from the centre heights in the table for these renders. Keep the room geometry, viewing distances and screen widths unchanged. WebXR can start after a room loads, so bind the depth mesh again on entry and hide it on exit.
 
 Keep the flat movie quad at the measured distance for both desktop and XR. The shared core fits each eye's image inside the screen. Headset tracking supplies the user's actual head and controller poses. Both the screen and the room follow the head midpoint in translation and stay aligned to the recentered yaw.
 

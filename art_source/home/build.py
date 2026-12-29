@@ -17,7 +17,8 @@ samples = int(args[2]) if len(args) > 2 else 48
 # Keep the architecture compact (3.2 m villa ceiling), but size the
 # occupied seats independently. Eye height is measured from the floor.
 METRES = .8
-EYE_HEIGHT = 1.26
+EYE_HEIGHT = 1.65 if 'standing' in args else 1.26
+output = room + ('-standing' if 'standing' in args else '')
 random.seed(432)
 rand = random.uniform
 bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -44,7 +45,7 @@ scene.render.resolution_percentage = 100
 scene.view_settings.look = 'AgX - Medium High Contrast'
 scene.render.image_settings.file_format = 'JPEG'
 scene.render.image_settings.quality = 97
-scene.render.filepath = str(CACHE / (room + str(width) + '.jpg'))
+scene.render.filepath = str(CACHE / (output + str(width) + '.jpg'))
 
 
 def obj(data, loc, mat=None, name='Detail'):
@@ -322,7 +323,7 @@ def configure_depth():
     scene.render.image_settings.file_format = 'PNG'
     scene.render.image_settings.color_mode = 'BW'
     scene.render.image_settings.color_depth = '8'
-    scene.render.filepath = str(CACHE / (room + '.png'))
+    scene.render.filepath = str(CACHE / (output + '.png'))
     scene.view_layers[0].use_pass_z = True
     tree = bpy.data.node_groups.new('Seat depth', 'CompositorNodeTree')
     scene.compositing_node_group = tree

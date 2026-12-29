@@ -16,6 +16,12 @@ func cancel() -> void:
 	_cancel.post()
 
 
+func _cancelled() -> bool:
+	# Single-threaded Web exports scan synchronously. Their semaphore stub
+	# always succeeds, which would cancel even an empty session listing.
+	return not OS.has_feature("web") and _cancel.try_wait()
+
+
 func discover(media: MediaCoreAdapter) -> void:
 	var candidates: Dictionary[String, int] = {
 		"Desktop": OS.SYSTEM_DIR_DESKTOP,
@@ -26,7 +32,7 @@ func discover(media: MediaCoreAdapter) -> void:
 		"DCIM": OS.SYSTEM_DIR_DCIM,
 	}
 	for label: String in candidates:
-		if _cancel.try_wait():
+		if _cancelled():
 			return
 		var folder := OS.get_system_dir(candidates[label])
 		if folder != "" and DirAccess.dir_exists_absolute(folder):
@@ -38,18 +44,18 @@ func discover(media: MediaCoreAdapter) -> void:
 		home = OS.get_system_dir(OS.SYSTEM_DIR_DOCUMENTS).get_base_dir()
 	if home != "" and DirAccess.dir_exists_absolute(home):
 		entries.append({"label": "Home", "path": home})
-	if OS.get_name() in ["Windows", "macOS", "Linux"] and not _cancel.try_wait():
+	if OS.get_name() in ["Windows", "macOS", "Linux"] and not _cancelled():
 		entries.append_array(media.desktop_locations())
 
 
 func list_folder(media: MediaCoreAdapter, preset: String, include_hidden: bool) -> void:
 	var raw := read_folder(include_hidden)
-	if readable and not _cancel.try_wait():
+	if readable and not _cancelled():
 		entries = media.filter_entries(raw, preset, include_hidden)
 
 
 func read_folder(include_hidden: bool) -> Array[Dictionary]:
-	if _cancel.try_wait():
+	if _cancelled():
 		return []
 	var dir := DirAccess.open(path)
 	if dir == null:
@@ -62,7 +68,7 @@ func read_folder(include_hidden: bool) -> Array[Dictionary]:
 	var raw: Array[Dictionary] = []
 	var name := dir.get_next()
 	while name != "":
-		if _cancel.try_wait():
+		if _cancelled():
 			dir.list_dir_end()
 			return []
 		# Windows uses the hidden attribute, so also honor dot names on every OS.
@@ -79,7 +85,7 @@ func read_folder(include_hidden: bool) -> Array[Dictionary]:
 func list_recents(media: MediaCoreAdapter, recents: PackedStringArray) -> void:
 	var existing := PackedStringArray()
 	for item: String in recents:
-		if _cancel.try_wait():
+		if _cancelled():
 			return
 		if FileAccess.file_exists(item):
 			existing.append(item)

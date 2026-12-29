@@ -35,8 +35,9 @@ func _test_seat_depth(camera: Camera3D) -> void:
 	var bars := Image.create_empty(2048, 1024, false, Image.FORMAT_RGB8)
 	bars.fill(Color.RED)
 	bars.fill_rect(Rect2i(1024, 0, 1024, 1024), Color.BLUE)
-	home._create_backdrop()
 	home._apply(0, ImageTexture.create_from_image(bars))
+	# WebXR starts after the room loads in a flat viewport.
+	home.set_xr_backdrop(true)
 	scene.video_node.video_surface.hide()
 	await RenderingServer.frame_post_draw
 	home.set_process(false)
@@ -47,6 +48,10 @@ func _test_seat_depth(camera: Camera3D) -> void:
 	await _expect("seat-right", Color.BLUE)
 	camera.global_position = midpoint
 	home.set_process(true)
+	home.set_xr_backdrop(false)
+	if home._backdrop.visible:
+		failures += 1
+		push_error("Stereo room still active after exit")
 	home._apply(0, room_texture)
 	scene.video_node.video_surface.show()
 
