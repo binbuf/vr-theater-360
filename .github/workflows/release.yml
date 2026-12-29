@@ -17,7 +17,7 @@ permissions:
 jobs:
   build:
     name: Build ${{ matrix.platform }}
-    runs-on: ${{ matrix.platform == 'windows' && 'windows-latest' || matrix.platform == 'macos' && 'macos-latest' || 'ubuntu-24.04' }}
+    runs-on: ${{ matrix.platform == 'windows' && 'windows-latest' || matrix.platform == 'macos' && 'macos-latest' || matrix.platform == 'linux' && 'ubuntu-22.04' || 'ubuntu-24.04' }}
     permissions:
       contents: write
     timeout-minutes: 60
@@ -136,6 +136,15 @@ jobs:
       - name: Export and package
         if: runner.os != 'Windows'
         run: bash build.sh --platform "${{ matrix.platform }}" --release --package
+
+      - name: Smoke-test exported Linux player on the minimum supported runner
+        if: matrix.platform == 'linux'
+        run: |
+          set -o pipefail
+          cd build/linux/release
+          timeout 60 ./vr-media-player.x86_64 --headless --xr-mode off --quit-after 5 2>&1 | tee ../../export-smoke.log
+          grep -q "root ready" ../../export-smoke.log
+          if grep -E 'ERROR:|SCRIPT ERROR|not found' ../../export-smoke.log; then exit 1; fi
 
       - name: Include corresponding decoder source and build scripts
         if: matrix.platform == 'linux'

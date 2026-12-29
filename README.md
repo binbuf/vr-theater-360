@@ -153,6 +153,9 @@ targets and attaches the packages. `pages.yml` builds the WASM player, runs brow
 tests, attaches a downloadable ZIP and deploys the same site to Pages. Manual runs on a branch
 build artifacts only. A manual Pages run on a version tag can redeploy that version.
 
+Linux x86-64 packages target Ubuntu 22.04 or newer. The initial v0.1.0 Ubuntu 24.04
+build needs glibc 2.38 or newer. Use the Ubuntu 22.04 package on older systems.
+
 Windows builds are unsigned and macOS uses ad-hoc signing. Android, Quest and Pico builds use
 a temporary key unless signing secrets are configured. Switching keys requires reinstalling the APK.
 
