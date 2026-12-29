@@ -296,13 +296,18 @@ struct Lens {
         sr = std::sin((180-p[7])*degree); cr = std::cos((180-p[7])*degree);
     }
 
-    Pixel project(Ray ray, int track) const {
+    Ray rotate(Ray ray, int track) const {
         const double a = cy*ray.y + sy*ray.z;
         const double b = -sy*ray.y + cy*ray.z;
         const double c = (-cp*ray.x - sp*b) * (track ? -1 : 1);
         const double z = (-sp*ray.x + cp*b) * (track ? -1 : 1);
-        const double x = (cr*a - sr*c) / (z + p[0]);
-        const double y = (sr*a + cr*c) / (z + p[0]);
+        return {cr*a-sr*c, sr*a+cr*c, z};
+    }
+
+    Pixel project(Ray ray, int track) const {
+        const auto d = rotate(ray,track);
+        const double x = d.x / (d.z + p[0]);
+        const double y = d.y / (d.z + p[0]);
         const double r2 = x*x + y*y;
         const double k = 1 + r2*(p[11] + r2*(p[12] + r2*p[13]));
         const double u = x*k + 2*p[14]*x*y + p[15]*(r2 + 2*x*x);

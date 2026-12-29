@@ -10,6 +10,7 @@ uniform int camera_model = 0; // 0 X4, 1 MAX, 2 Osmo
 // Same ring and four independent MAX strips as camera::Seam.
 uniform vec3 seam_offsets[384];
 uniform bool left_chroma = false;
+uniform bool browser_rgb = false;
 uniform bool p010 = false;
 uniform bool chroma_alpha = false;
 uniform bool full_range = true;
@@ -36,6 +37,7 @@ void vertex() {
 }
 
 vec3 planes(bool rear, vec2 uv, vec2 chroma) {
+    if (browser_rgb) return rear ? texture(rear_y,uv).rgb : texture(front_y,uv).rgb;
     vec4 c = rear ? texture(rear_uv, chroma) : texture(front_uv, chroma);
     float luma = rear ? texture(rear_y, uv).r : texture(front_y, uv).r;
     // Godot 4.8 wraps RD R8G8_UNORM as luminance-alpha. ImageTexture
@@ -156,6 +158,7 @@ void fragment() {
     float y = full_range ? codes.x/(p010 ? 255.75 : 255.0) : (codes.x-16.0)/219.0;
     vec2 uv = (codes.yz-128.0)/(full_range ? (p010 ? 255.75 : 255.0) : 224.0);
     vec3 rgb = clamp(y+vec3(1.5748*uv.y, -0.187324*uv.x-0.468124*uv.y,1.8556*uv.x),0.0,1.0);
+    if (browser_rgb) rgb = raw;
     if (!OUTPUT_IS_SRGB) {
         rgb = mix(rgb/12.92,pow((rgb+0.055)/1.055,vec3(2.4)),greaterThan(rgb,vec3(0.04045)));
     }

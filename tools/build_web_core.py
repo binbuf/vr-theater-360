@@ -26,6 +26,7 @@ def build_command(out_js: Path) -> list[str]:
         "-std=c++20",
         "-O2",
         "-lembind",
+        "-fexceptions",
         "-sMODULARIZE=1",
         "-sEXPORT_NAME=createVRPlayerCore",
         "-sENVIRONMENT=web,node",

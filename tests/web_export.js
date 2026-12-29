@@ -44,11 +44,72 @@ const server = http.createServer((req,res) => {
       api.coreCall = (id, name, args) => {
         const result = call(id,name,args);
         if (['observe_load_completed','observe_play_confirmed','observe_position'].includes(name)) {
+          window.playbackId = id;
           window.observed = JSON.parse(api.coreSnapshot(id));
         }
         return result;
       };
     });
+    // Exercise the picker even on CI hosts without a hardware HEVC decoder.
+    await page.evaluate(()=>{
+      const bridge=window.VRPlayerBridge;
+      const open=bridge.openCamera;
+      bridge.openCamera=path=>window.movie=open(path);
+    });
+    const badPicker=page.waitForEvent('filechooser',{timeout:6000});
+    await click(495,371);
+    const invalid=await badPicker;
+    const accept=await invalid.element().getAttribute('accept');
+    if (!accept.includes('.insv') || !accept.includes('.360')) throw Error('Missing camera picker');
+    await invalid.setFiles({name:'invalid.360', mimeType:'application/octet-stream',buffer:Buffer.alloc(32)});
+    await page.waitForFunction(()=>window.movie?.error && window.movie.closed,null,{timeout:8000});
+    console.log('Invalid camera rejected, picker remains usable');
+    await page.evaluate(()=>window.movie=null);
+
+    // Optional local originals exercise WebCodecs, zero-copy file access,
+    // paired presentation, paused seek, resumption and a 64-bit file offset.
+    if (process.argv.length>3) {
+      for (const file of process.argv.slice(3)) {
+        const picker=page.waitForEvent('filechooser',{timeout:6000});
+        await click(495,371);
+        const input=await picker;
+        await input.setFiles(path.resolve(file));
+        await page.waitForFunction(()=>window.movie && (window.movie.error || window.movie.shown>5 && window.movie.position>1),null,{timeout:30000});
+        const stats=()=>page.evaluate(()=>{
+          const m=window.movie,q=m?.queue;
+          return {error:m?.error,shown:m?.shown,position:m?.position,clock:m?.context?.state,audio:q?.sources.size,
+             decoder:q?.decoders[0]?.state,queued:q?.next,left:q?.video[0].size,right:q?.video[1].size};
+        });
+        const ext=path.extname(file);
+        const state=await stats();
+        console.log(ext,state);
+        if(state.error || !state.audio) throw Error(state.error || 'Silent recording');
+        const image=PNG.sync.read(await shot('camera'+ext+'.playing'));
+        const shades=new Set();
+        for(let y=0;y<image.height;y+=17) for(let x=0;x<image.width;x+=17)
+          shades.add(image.data.readUInt32BE(4*(y*image.width+x)));
+        if(shades.size<32) throw Error('Blank camera frame');
+        await page.keyboard.press('Space');
+        await wait(600);
+        const paused=await stats();
+        await page.keyboard.press('ArrowRight',{delay:160});
+        await page.waitForFunction(t=>window.movie.position>t+28 && window.movie.queue?.first===false,paused.position,{timeout:16000});
+        console.log('Paused seek',await stats());
+        await shot('camera'+ext+'.seek');
+        if(ext.toLowerCase()==='.insv' && fs.statSync(file).size>9e9) {
+          await page.evaluate(()=>window.VRPlayerBridge.coreCall(window.playbackId,'seek_to','[360]'));
+          await page.waitForFunction(()=>window.movie.position>359 && window.movie.queue?.first===false,null,{timeout:15000});
+          console.log('Seek past 4 GiB',await stats());
+          await shot('camera'+ext+'.late');
+        }
+        const restart=await stats();
+        await page.keyboard.press('Space');
+        await page.waitForFunction(t=>window.movie.position>t+0.5,restart.position,{timeout:6000});
+        await page.keyboard.press('Escape');
+        await wait(1000);
+        await page.evaluate(()=>window.movie=null);
+      }
+    }
     for(const kind of [2,1]) {
       const picker = page.waitForEvent('filechooser',{timeout:5000});
       await click(495,371); // Add file in the Files tab

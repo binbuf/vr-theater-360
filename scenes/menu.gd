@@ -1036,6 +1036,7 @@ func _pick_web_file() -> void:
 	var caps := _media_core.get_capabilities(_preset())
 	var extensions := PackedStringArray(caps["image_exts"])
 	extensions.append_array(PackedStringArray(caps["video_exts"]))
+	extensions.append_array(PackedStringArray(caps["camera_exts"]))
 	_pick_callback = js.call("create_callback", _receive_web_file)
 	_pick_button.disabled = true
 	_browser_error.text = ""
@@ -1044,11 +1045,12 @@ func _pick_web_file() -> void:
 
 func _receive_web_file(args: Array) -> void:
 	match str(args[0]):
-		"open":
+		"open", "camera":
 			var filename := str(args[1]).get_file().validate_filename()
-			_import_size = int(args[2])
+			var camera: bool = str(args[0]) == "camera"
+			_import_size = 1 if camera else int(args[2])
 			if _media_core.classify_path(filename, _preset()) == 0 or _import_size <= 0:
-				_browser_error.text = "Choose a supported image or OGV video."
+				_browser_error.text = "Choose an image, OGV, X4 INSV or MAX .360."
 				return
 			_import_path = WEB_MEDIA.path_join(filename)
 			var suffix := 1
@@ -1056,6 +1058,24 @@ func _receive_web_file(args: Array) -> void:
 				_import_path = WEB_MEDIA.path_join("%s (%d).%s" % [filename.get_basename(), suffix, filename.get_extension()])
 				suffix += 1
 			_import_file = FileAccess.open(_import_path, FileAccess.WRITE)
+			if camera:
+				# A tiny marker keeps the session listing and playlist in sync.
+				# The multi-GB File itself never enters Godot's filesystem.
+				_pick_button.disabled = false
+				if _import_file == null:
+					_import_path = ""
+					_browser_error.text = "Unable to add this recording."
+					return
+				_import_file.store_8(1)
+				_import_file.close()
+				_import_file = null
+				var bridge: Variant = Engine.get_singleton("JavaScriptBridge").call("get_interface", "VRPlayerBridge")
+				bridge.retainCamera(_import_path, args[2])
+				_open_directory(WEB_MEDIA)
+				_selected_path = _import_path
+				_import_path = ""
+				_on_open_pressed()
+				return
 			_selected_label.text = "Reading local file…"
 			return
 		"data":
@@ -1274,7 +1294,7 @@ func _finish_scan(scan: BrowserScan) -> void:
 		elif scan.kind == BrowserScan.Kind.FAVORITES:
 			_selected_label.text = "Select an item and choose Favorite."
 		elif CoreBridge.is_web():
-			_selected_label.text = "Add a local image or OGV. Files stay in this tab."
+			_selected_label.text = "Add an image, OGV, X4 INSV or MAX .360. Files stay local."
 		else:
 			_browser_error.text = "No playable media or subfolders in this folder."
 		return
@@ -1324,7 +1344,7 @@ func _on_browser_entry_pressed(entry: Dictionary) -> void:
 	_selected_label.tooltip_text = _selected_path
 	_open_button.disabled = false
 	var camera: bool = not _selected_folder and _is_camera(_selected_path)
-	var direct: bool = _preset() == "direct_camera"
+	var direct: bool = _preset() in ["direct_camera", "web_camera"]
 	_export_camera.visible = camera and direct and _camera_available
 	_open_button.text = "Export to MP4" if camera and not direct else "Open"
 	_update_favorite_button()
@@ -1412,7 +1432,7 @@ func _on_open_pressed() -> void:
 	if _selected_folder:
 		_open_directory(_selected_path)
 	elif _is_camera(_selected_path):
-		if _preset() != "direct_camera":
+		if _preset() not in ["direct_camera", "web_camera"]:
 			_on_export_pressed()
 		elif video_node.load_media_file(_selected_path, _show_hidden_button.button_pressed):
 			_camera_request = _selected_path
@@ -1630,7 +1650,10 @@ func _media_info_text(snap: Dictionary, kind: int, duration: float, present: boo
 	parts.append("Duration %s" % _sec_to_str(duration))
 	if video_node.camera_movie:
 		var stats: Dictionary = video_node.camera_movie.call("camera_stats")
-		parts.append("Hardware decode" if stats.hardware else "Software decode")
+		if CoreBridge.is_web():
+			parts.append("Browser HEVC")
+		else:
+			parts.append("Hardware decode" if stats.hardware else "Software decode")
 		if not stats.leveling:
 			parts.append("Horizon data unavailable")
 		if video_node.current_path.get_extension().to_lower() == "osv" and not stats.p010:

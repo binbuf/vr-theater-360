@@ -1,3 +1,4 @@
+#include "camera.h"
 #include "home_core.h"
 #include "input_policy.h"
 #include "media_core.h"
@@ -431,6 +432,8 @@ EMSCRIPTEN_BINDINGS(vrplayer_core) {
         .function("snapshot", &HomeBridge::snapshot)
         .function("drain_commands", &HomeBridge::drain_commands);
 
+    function("cameraIndex", &vrplayer::camera::camera_index);
+    function("cameraCalibration", &vrplayer::camera::camera_calibration);
     function("mediaPhotoTags", &media_photo_tags);
     function("mediaDetectFormat", &media_detect_format);
     function("mediaCapabilities", &media_capabilities);

@@ -156,6 +156,11 @@ struct Recording {
             return read(length-total+start, size);
         };
         const auto info = record(1);
+        const auto gyro = record(3);
+        parse_x4(info, gyro);
+    }
+
+    void parse_x4(Bytes info, Bytes gyro) {
         Bytes fields(info);
         std::uint64_t first = 0;
         bool model = false, calibrated = false, layout = false, sensor = false, raw = false;
@@ -181,7 +186,6 @@ struct Recording {
         }
         require(model && layout && calibrated && sensor, "Requires X4 8K dual-track INSV with v3 calibration");
         require(first > 0 && raw, "Missing X4 motion timing");
-        const auto gyro = record(3);
         require(gyro.size() % 20 == 0 && gyro.size() >= 2000, "Invalid X4 motion samples");
         // Raw unsigned accelerometer values have a zero offset of 32768.
         // Average over each exposure interval, then smooth linear acceleration.

@@ -49,6 +49,7 @@ const MEDIA_NONE := 0
 const MEDIA_VIDEO := 1
 const MEDIA_IMAGE := 2
 const MEDIA_CAMERA := 3
+const WebCamera := preload("res://scenes/web_camera.gd")
 const CAMERA_SHADER := preload("res://material/camera_sphere.gdshader")
 var camera_movie: AudioStreamPlayer
 var camera_material: ShaderMaterial
@@ -183,7 +184,9 @@ func _notification(what: int) -> void:
 
 
 func _capability_preset() -> String:
-	if OS.has_feature("web") or not ClassDB.class_exists("FFmpegVideoStream"):
+	if OS.has_feature("web"):
+		return "web_camera"
+	if not ClassDB.class_exists("FFmpegVideoStream"):
 		return "theora_only"
 	if OS.has_feature("android"):
 		return "android_ffmpeg"
@@ -320,7 +323,10 @@ func _request_file(path: String, include_hidden: bool, step: int, index: int) ->
 	cancel_camera_open()
 	var kind: int = media_core.classify_path(path, _capability_preset())
 	if kind == MEDIA_CAMERA:
-		_pending_movie = ClassDB.instantiate("CameraMovie") as AudioStreamPlayer
+		if CoreBridge.is_web():
+			_pending_movie = WebCamera.new()
+		else:
+			_pending_movie = ClassDB.instantiate("CameraMovie") as AudioStreamPlayer
 		if not _pending_movie:
 			return false
 		_pending_path = path
@@ -330,7 +336,7 @@ func _request_file(path: String, include_hidden: bool, step: int, index: int) ->
 		_pending_material = ShaderMaterial.new()
 		_pending_material.shader = CAMERA_SHADER
 		add_child(_pending_movie)
-		_pending_movie.call("open_camera", ProjectSettings.globalize_path(path), _pending_material)
+		_pending_movie.call("open_camera", path if CoreBridge.is_web() else ProjectSettings.globalize_path(path), _pending_material)
 		return true
 	if kind == MEDIA_NONE:
 		push_warning("Unsupported media type: %s" % path)

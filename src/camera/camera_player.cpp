@@ -154,13 +154,7 @@ class CameraMovie : public AudioStreamPlayer {
             } else {
                 auto lens = cfg.x4[i];
                 auto& p = lens.p;
-                auto rotate = [&](Ray ray) {
-                    const double a = lens.cy*ray.y + lens.sy*ray.z;
-                    const double b = -lens.sy*ray.y + lens.cy*ray.z;
-                    const double c = (-lens.cp*ray.x - lens.sp*b) * (i ? -1 : 1);
-                    const double z = (-lens.sp*ray.x + lens.cp*b) * (i ? -1 : 1);
-                    return vec({lens.cr*a-lens.sr*c,lens.sr*a+lens.cr*c,z});
-                };
+                auto rotate = [&](Ray ray) { return vec(lens.rotate(ray,i)); };
                 material->set_shader_parameter(matrix[i],Basis(rotate({1,0,0}),rotate({0,1,0}),rotate({0,0,1})));
                 material->set_shader_parameter(center[i],Vector4(float(2816+p[3]-4000-8000*i),
                     float(2816+p[4]-3000),float(p[1]),float(p[2]))/5632.0f);

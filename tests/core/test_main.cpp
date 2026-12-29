@@ -645,6 +645,10 @@ void test_home() {
 }
 
 void test_formats() {
+    const auto web = capabilities_for_preset("web_camera");
+    expect(build_playlist({{"a.360", "a.360"}, {"B.INSV", "B.INSV"}, {"c.ogv", "c.ogv"},
+                           {"d.osv", "d.osv"}, {"e.mp4", "e.mp4"}}, web) ==
+           std::vector<std::string>{"a.360","B.INSV","c.ogv"}, "browser camera playlist and codec limits");
     const auto direct = capabilities_for_preset("direct_camera");
     expect(build_playlist({{"a.360", "a.360"}, {"b.mp4", "b.mp4"}, {"C.INSV", "C.INSV"}}, direct) ==
         std::vector<std::string>{"a.360","b.mp4","C.INSV"}, "raw candidates only enter capable playlists");

@@ -34,7 +34,7 @@ It uses OpenXR on supported headsets and falls back to desktop mode when no VR d
 - **Built in:** Theora `.ogv` video; PNG, BMP, TGA, WebP, JPEG and paired-JPEG MPO images.
 - **Optional FFmpeg addon (Windows/Linux):** HEVC/AV1 and common FFmpeg containers/codecs; also
   required for camera playback and export on Windows/Linux x86-64.
-- **Web:** Theora video and images only; MP4/WebM and WebXR are not wired up yet.
+- **Web** supports images, Theora, and direct X4 INSV and GoPro MAX .360 playback on compatible HEVC systems.
 
 ## Requirements
 
@@ -142,8 +142,15 @@ python -m http.server 8000 --directory build/web/release
 ```
 
 Then open `http://localhost:8000` or visit the [browser player](https://binbuf.github.io/vr-theater-360/).
-Use **Files → Add file** for images or Theora video. Files stay in browser memory for this session.
-Large files can exceed the browser memory limit.
+Use **Files → Add file** to choose a local image, Theora video, Insta360 X4 8K30 INSV or
+first-generation GoPro MAX 5.6K30 .360 recording. Use the original file with both camera tracks.
+The player reads the recording in place. Nothing is uploaded or transcoded. Drag to look around,
+press Space to pause, and use the arrow keys to seek.
+
+Camera playback needs WebGL 2 and WebCodecs with two simultaneous HEVC decoders and AAC.
+Use a current Chrome or Edge browser with hardware acceleration enabled. Codec availability
+depends on the GPU, drivers and OS. Images and Theora video still use browser memory proportional
+to file size. Reload clears the session.
 
 ### Releases
 
@@ -151,7 +158,8 @@ Enable GitHub Actions as the Pages source once. Push a version tag such as `v0.1
 its GitHub Release. Publication triggers two workflows. `release.yml` builds the seven native
 targets and attaches the packages. `pages.yml` builds the WASM player, runs browser playback
 tests, attaches a downloadable ZIP and deploys the same site to Pages. Manual runs on a branch
-build artifacts only. A manual Pages run on a version tag can redeploy that version.
+build artifacts by default. Select **Deploy the tested main branch build to Pages** to publish a
+web fix from main. A manual Pages run on a version tag redeploys that version.
 
 Linux x86-64 packages target Ubuntu 22.04 or newer. The initial v0.1.0 Ubuntu 24.04
 build needs glibc 2.38 or newer. Use the Ubuntu 22.04 package on older systems.
@@ -161,7 +169,7 @@ a temporary key unless signing secrets are configured. Switching keys requires r
 
 ## Playback quality
 
-Direct camera playback uses both full-resolution tracks. It aligns detail on each side of the
+Direct camera playback uses both full-resolution tracks. The native decoder aligns detail on each side of the
 join and blends a narrow strip. Nearby objects and fast motion can still cause a visible step.
 For Osmo 10-bit footage, use Forward+ to retain the source precision in the uploaded textures.
 Compatibility and MP4 export use 8-bit samples. See [fidelity limits](docs/design/media-access.md#direct-camera-playback).
@@ -187,8 +195,9 @@ Compatibility and MP4 export use 8-bit samples. See [fidelity limits](docs/desig
 
 ### Current limitations
 
-- Web is flat screen only: WebXR and browser MP4/WebM playback remain open; Web supports Theora
-  and images.
+- Web is flat screen only. WebXR, ordinary MP4/WebM, OSV and MP4 export remain unavailable.
+  The web camera renderer uses factory calibration and a narrow blend. Adaptive seam correction
+  currently requires the native player.
 - Direct camera playback supports [specific dual-track layouts](docs/design/media-access.md#camera-imports)
   for X4 8K30, MAX H19 5.6K30 and normal-color Osmo 360 4K100. Use **Files → Open**.
   Both tracks must fit the decoder budget. If playback stutters, **Export to MP4** is optional

@@ -75,6 +75,7 @@
 
     return {
       ready: true,
+      ...(typeof window === "undefined" ? {} : window.createCameraAdapter(Module)),
       // Flat Godot decoders read a temporary file in the page's virtual FS.
       // Transfer bounded chunks without retaining another whole-file buffer.
       pickFile: function (accept, receive) {
@@ -86,6 +87,10 @@
           const file = picker.files[0];
           if (!file) return receive("cancel");
           try {
+            if (/\.(insv|360)$/i.test(file.name)) {
+              receive("camera",file.name,file);
+              return;
+            }
             receive("open", file.name, file.size);
             const reader = file.stream().getReader();
             for (;;) {
