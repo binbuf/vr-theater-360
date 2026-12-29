@@ -258,9 +258,14 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--full", action="store_true", help="also run headless import and build release extension")
     parser.add_argument("--skip-import", action="store_true", help="skip headless import in --full")
+    parser.add_argument("--compatibility", action="store_true",
+                        help="also render FFmpeg reference projections and decode HEVC/AV1 with the optional plugin")
+    parser.add_argument("--camera-sample", action="append", type=Path, default=[],
+                        help="play a local camera original in both renderers and test MP4 export (repeatable)")
     parser.add_argument("--visual", action="store_true", help="render projection samples on a real GPU")
     args = parser.parse_args()
-    args.full = args.full or needs_full_verification()
+    args.visual = args.visual or args.compatibility or bool(args.camera_sample)
+    args.full = args.full or args.compatibility or needs_full_verification()
 
     started = time.time()
     failures = 0
@@ -330,6 +335,38 @@ def main() -> int:
         else:
             print("[SKIP] GPU checks (use --visual)")
             skipped += 1
+
+        if args.camera_sample and not all(p.is_file() for p in args.camera_sample):
+            print_result("Camera import", False, "One or more local camera samples are missing")
+            blocked += 1
+            failures += 1
+        elif args.camera_sample:
+            paths = [str(p.resolve()) for p in args.camera_sample]
+            for renderer in ("forward_plus", "gl_compatibility"):
+                result = run([godot, "--xr-mode", "off", "--path", str(ROOT), "--resolution", "960x540",
+                              "--rendering-method", renderer, "--script", "tests/direct_camera.gd", "--", *paths],
+                             timeout=(500 if os.getenv("VRPLAYER_CAMERA_STRESS") == "1" else 90) * len(paths))
+                output = result.stdout + result.stderr
+                ok = (result.returncode == 0 and not GODOT_ERROR_PATTERNS.search(output)
+                      and "Direct camera playback completed" in output)
+                print_result("Direct camera " + renderer, ok, output[-2200:])
+                failures += int(not ok)
+                passed += int(ok)
+            result = run([godot, "--xr-mode", "off", "--path", str(ROOT), "--resolution", "960x540",
+                          "--script", "tests/camera_import.gd", "--", *paths], timeout=120 * len(paths))
+            output = result.stdout + result.stderr
+            ok = result.returncode == 0 and not GODOT_ERROR_PATTERNS.search(output) and "Camera import completed with 0 failure(s)" in output
+            print_result("Camera import", ok, output[-1200:])
+            failures += int(not ok)
+            passed += int(ok)
+
+        if args.compatibility:
+            result = run([sys.executable, str(ROOT / "tools/check_media.py"), godot], timeout=360)
+            output = result.stdout + result.stderr
+            ok = result.returncode == 0 and not GODOT_ERROR_PATTERNS.search(output) and "Media checks complete" in output
+            print_result("Media compatibility", ok, output[-1400:])
+            failures += int(not ok)
+            passed += int(ok)
 
     print(f"Completed in {time.time() - started:.1f}s; passed={passed}; failed={failures}; skipped={skipped}; blocked={blocked}")
     return 1 if failures else 0

@@ -1,0 +1,66 @@
+name: Set up Godot
+description: Install the pinned editor and matching export templates
+runs:
+  using: composite
+  steps:
+    - name: Cache Godot 4.8 and export templates
+      id: cache-godot
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/godot-ci
+          ~/.local/share/godot/export_templates/4.8.stable
+          ~/Library/Application Support/Godot/export_templates/4.8.stable
+          ~/AppData/Roaming/Godot/export_templates/4.8.stable
+        key: godot-4.8-stable-templates-v1-${{ runner.os }}-${{ runner.arch }}
+    - name: Install Godot 4.8 (Linux)
+      shell: bash
+      if: runner.os == 'Linux' && steps.cache-godot.outputs.cache-hit != 'true'
+      run: |
+        set -e
+        mkdir -p "$HOME/godot-ci" "$HOME/.local/share/godot/export_templates/4.8.stable"
+        curl --retry 4 -fsSL -o /tmp/godot.zip "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip"
+        unzip -q -o /tmp/godot.zip -d "$HOME/godot-ci"
+        chmod +x "$HOME/godot-ci/Godot_v4.8-stable_linux.x86_64"
+        curl --retry 4 -fsSL -o /tmp/templates.tpz "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz"
+        unzip -q -j /tmp/templates.tpz 'templates/*' -d "$HOME/.local/share/godot/export_templates/4.8.stable"
+        rm -f /tmp/godot.zip /tmp/templates.tpz
+    - name: Install Godot 4.8 (Windows)
+      if: runner.os == 'Windows' && steps.cache-godot.outputs.cache-hit != 'true'
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $bin = Join-Path $env:USERPROFILE 'godot-ci'
+        $tpl = Join-Path $env:APPDATA 'Godot\export_templates\4.8.stable'
+        New-Item -ItemType Directory -Force -Path $bin, $tpl | Out-Null
+        Invoke-WebRequest -Uri 'https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_win64.exe.zip' -OutFile "$env:TEMP\godot.zip" -UseBasicParsing
+        Expand-Archive -Path "$env:TEMP\godot.zip" -DestinationPath $bin -Force
+        Invoke-WebRequest -Uri 'https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz' -OutFile "$env:TEMP\templates.zip" -UseBasicParsing
+        Expand-Archive -Path "$env:TEMP\templates.zip" -DestinationPath "$env:TEMP\templates" -Force
+        Copy-Item -Path "$env:TEMP\templates\templates\*" -Destination $tpl -Force
+        Remove-Item -Recurse -Force "$env:TEMP\templates", "$env:TEMP\godot.zip", "$env:TEMP\templates.zip"
+    - name: Install Godot 4.8 (macOS)
+      shell: bash
+      if: runner.os == 'macOS' && steps.cache-godot.outputs.cache-hit != 'true'
+      run: |
+        set -e
+        mkdir -p "$HOME/godot-ci" "$HOME/Library/Application Support/Godot/export_templates/4.8.stable"
+        curl --retry 4 -fsSL -o /tmp/godot.zip "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_macos.$(uname -m).zip"
+        unzip -q -o /tmp/godot.zip -d "$HOME/godot-ci"
+        curl --retry 4 -fsSL -o /tmp/templates.tpz "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz"
+        unzip -q -j /tmp/templates.tpz 'templates/*' -d "$HOME/Library/Application Support/Godot/export_templates/4.8.stable"
+        rm -f /tmp/godot.zip /tmp/templates.tpz
+    - name: Configure Godot path (Linux / macOS)
+      shell: bash
+      if: runner.os != 'Windows'
+      run: |
+        if [ "$RUNNER_OS" = "macOS" ]; then
+          echo "GODOT_BIN=$HOME/godot-ci/Godot.app/Contents/MacOS/Godot" >> "$GITHUB_ENV"
+        else
+          echo "GODOT_BIN=$HOME/godot-ci/Godot_v4.8-stable_linux.x86_64" >> "$GITHUB_ENV"
+        fi
+    - name: Configure Godot path (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        "GODOT_BIN=$env:USERPROFILE\godot-ci\Godot_v4.8-stable_win64_console.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append

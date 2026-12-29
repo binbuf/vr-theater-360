@@ -6,6 +6,10 @@ Accepted design; M1 native implementation in progress. The original player alrea
 
 The [shared player core](adr/0002-shared-player-core.md) owns state and rules. Godot controls display snapshots and submit commands. The same commands serve desktop, phone and headset input.
 
+## Camera recordings
+
+With the [camera backend](adr/0005-direct-camera-playback.md), **Files → Open** plays a supported original. **Export to MP4** is a separate desktop action. The two source tracks form one mono sphere. Use the regular playback controls, zoom and recenter. **Display → Level horizon** toggles the live correction. Manual projection and stereo overrides are disabled for these recordings.
+
 ## Home and display
 
 Preserve [the fixed seats](adr/0001-fixed-seat-home.md) and the [screen and asset requirements](support-goals.md). Start facing the theater screen. Keep the flat landing bar with Theater, Living room, Pool patio, Open media and Controls. Hide it in VR, while the menu is open and during playback. Open media goes directly to Files. Keys 1–3 select seats when a menu or dialog has no input capture.
@@ -17,14 +21,26 @@ Place the viewer at a seated adult eye height of 1.26 m in the baked room. Use t
 | Action | Effect |
 | --- | --- |
 | Recenter Home | In Flat, rotate the panorama and calibrated screen together to the viewer's yaw. |
-| Recenter View | In 180°, 360° or 360° EAC, orient the immersive surface to the viewer without changing rooms. |
+| Recenter View | In any immersive projection, orient the immersive surface to the viewer without changing rooms. |
 | Recenter Menu | Bring the panel back in front of the viewer independently of the room and media. |
 
-Flat, equirectangular 180°, equirectangular 360° and 360° equi-angular cubemap (EAC) all support Mono, SBS and TB. Changing projection preserves stereo packing and eye order. Stereo uses Godot’s view index. Swap exchanges the two eyes, including separate MPO images. Flat media uses the calibrated screen and supports zoom. Half-width SBS and half-height TB filename hints preserve the encoded display aspect.
+**Display** controls projection independently of packing. All seven choices support Mono, SBS and TB. Godot selects the eye by view index. **Swap eyes** reverses the views, including separate MPO images. Full and Half describe packing. Half retains the encoded aspect ratio on Flat. The aspect control overrides the calculated per-eye shape. Zoom ranges from 25% to 400% and defaults to calibrated fit on Flat.
+
+| Projection | Representation per eye |
+| --- | --- |
+| Flat | Plane in the selected room |
+| 180° | Front equirectangular region with 180° vertical coverage. Adjust horizontal FOV from 90° through 360° in 5° steps. |
+| 360° | Full equirectangular sphere |
+| 360° EAC | Equi-angular atlas with left, front, right above bottom, back, up. Includes rotated 4∶3 SBS transport. |
+| Fisheye | Single circular image, equidistant or equisolid, with adjustable lens diameter in degrees |
+| Dual fisheye | Two opposing circles in FFmpeg v360 order, rear on the left, front on the right |
+| Cubemap | Standard right, left, up, down, front, back in 3×2, 6×1 or 1×6. Horizontal 4×3 and vertical 3×4 crosses use upright faces with the vertical cross's rear folded. |
+
+**Lens & alignment** adjusts radial correction for fisheye, the shared image center and relative horizontal and vertical eye shifts. Tap a numeric value to reset it. **Save for file** records the projection, lens, packing, eye order, alignment, aspect and zoom for this path. **Forget** removes that override. These local settings are independent of history and only last for the session on Web.
 
 On entering any immersive projection, fade only the room panorama to black over 250 ms. Use solid black behind the media when the fade completes, including outside the front hemisphere of 180° content. Leave unshaded media, the menu and HUD undimmed. An immersive-to-immersive switch or a seat change must keep the room dark. On Flat, restore the selected panorama and fade to its original brightness. A reversal starts at the current brightness and cancels any pending background switch.
 
-The shared C++ detector reads filename tokens and fills in missing information from a luminance sample with a maximum dimension of 384 pixels. It checks eye similarity, poles, letterboxing and seam continuity. EAC requires a hint or manual selection. The EAC mesh uses a three-by-two atlas per eye with left, front and right on top and bottom, back and up below. Stereo also accepts rotated SBS atlases in a 4:3 transport. This does not cover raw fisheye or arbitrary cubemap face orders. Manual selection cancels pending samples for that item. Auto reruns detection without reloading. A confidence explanation for ambiguous formats remains planned.
+On open, a saved profile wins. Otherwise the shared C++ detector uses filename hints, then stream spherical/stereo side data or photo XMP to fill missing choices, then a luminance sample up to 384 pixels across. It compares eye similarity, poles, black bars and seam continuity. Explicit hints include `VR190`, `VR220_SBS`, `MKX200`, `fisheye210`, `dfisheye`, `EAC`, `c6x1`, `cross3x4`, `HSBS_RL` and `HTB`. Ambiguous frames can still require manual selection, particularly cube and lens formats. **Re-run auto-detect** retries without reopening. Manual selection cancels pending samples. Arbitrary face permutations, vendor mesh projections and a confidence explanation remain outside the current implementation.
 
 ## Menu and input
 

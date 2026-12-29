@@ -1,131 +1,196 @@
-# VR Media Player
-This is a simple video player / image viewer for virtual reality built with [Godot](https://godotengine.org/).
+# vr-media-player
 
-When no VR device is detected, it still works in "desktop-mode".
+A streamlined video player and image viewer for VR headsets.
 
-The built-in decoder supports Theora (.ogv) plus PNG, BMP, TGA, WebP, JPEG and paired-JPEG MPO images. Additional video formats depend on the installed FFmpeg extension and its codecs.
-
-VR modes are flat screen, 180°, and 360° (equirectangular or equi-angular cubemap).
-3D videos/images are supported side-by-side (SBS) or top-bottom (TB) for all projections.
-3D mpo images work too.
-
-## Home
-
-The player opens in the theater. Choose **Theater**, **Living room** or **Pool patio** on the landing bar or in the playback menu. Press **1**, **2** or **3** to switch directly. Drag to look around from your seat, or turn your head in VR. Select **Open media** to start watching. The bar hides during playback. Use **Esc**, right-click or the controller menu button to bring up the controls.
-
-On touchscreens, double-tap during playback to open the controls. Each fixed seat has a full 360° view. Flat media fits the screen at that seat, and immersive projections still use the player’s 180° and 360° surfaces. See [VR support goals](docs/design/support-goals.md), [Blender sources](art_source/home/README.md) and [asset credits](THIRD_PARTY_LICENSES.md).
+## Highlights
+It uses OpenXR on supported headsets and falls back to desktop mode when no VR device is detected.
 
 | Theater | Living room | Pool patio |
 | --- | --- | --- |
 | ![Theater](docs/design/images/theater.jpg) | ![Living room](docs/design/images/living.jpg) | ![Pool patio](docs/design/images/patio.jpg) |
 
-## Features
+- **Watch spaces** — A theater, living room, and a patio, more can be be aeasily added.
+- **Viewing modes** — Flat, 180° (adjustable FOV), 360° equirectangular, 360° EAC, single fisheye,
+  dual fisheye and standard cubemaps (3×2, 6×1, 1×6 and cross layouts). Every mode supports Mono,
+  SBS and TB stereo, eye swap, full/half packing, lens correction, alignment, aspect and zoom.
+- **Auto-detection** — filename hints, spherical/stereo metadata and frame analysis select the
+  projection and stereo layout automatically. Override any setting and use **Save for file** to
+  remember it.
+- **Camera recordings** — play Insta360 X4 (`.insv`), GoPro MAX (`.360`) and DJI Osmo 360
+  (`.osv`) originals in place with real-time stitching and optional horizon leveling on
+  Windows/Linux x86-64 with the optional FFmpeg addon. An optional **Export to MP4** action
+  renders a 2:1 equirectangular MP4 with stereo audio (2048–7680 px wide) while leaving the
+  original untouched.
+- **In-VR menu and media browser** — a world-locked 1280 × 800 panel with Playback, Home, Display,
+  Audio and Files tabs. The Files tab browses drives, common folders and desktop shortcuts, with
+  favorites, history, hidden-file toggle and playlist previous/next. Settings persist locally.
+- **Playback controls** — tap/hold ±30 s seeking with acceleration, scrub bar, silent paused-seek
+  previews, 0–100% volume with mute, loop, and optional auto-pause when the headset is removed.
+- **WASM and Web** — the same C++ core compiles to WebAssembly for a flat browser build with local
+  file loading. GitHub Actions builds and deploys the Web build to GitHub Pages.
 
-- **Projection and stereo.** The Display tab lets you select Flat, equirectangular 180° or
-  360°, or 360° equi-angular cubemap (EAC). Choose Mono, side-by-side (SBS) or top-bottom (TB)
-  independently and swap the eyes if needed. Immersive playback fades the room to black in
-  250 ms. Behind a 180° view you see black. Flat restores the selected room, including for
-  stereo movies.
-- **Auto-detection.** Filename hints take priority. Examples include `trip_VR180_SBS.png`,
-  `lake_360_TB.ogv`, `tour_EAC_mono.jpg` and `movie_flat_HSBS.mp4`. Use `RL` or `BT`
-  for reversed eyes, and `HSBS` or `HTB` for half-resolution packing on a flat screen.
-  For missing hints, the player compares eye regions and looks for converging poles and
-  matching edges in a small luminance sample. Results are estimates. Specify EAC explicitly.
-  Manual changes apply to the current item. Select **Auto-detect format** to analyze it again.
-- **Seeking.** Tap to skip 30 seconds or hold to scrub with acceleration. Paused seeks
-  refresh the preview silently when the decoder confirms a new frame.
-- **Menu toggle**: `ESC`, right mouse button, `B`/`Y`, the controller menu/start button or the
-  system select button open and close the menu.
+### Formats
 
-## Current implementation status (M1 shared foundations)
+- **Built in:** Theora `.ogv` video; PNG, BMP, TGA, WebP, JPEG and paired-JPEG MPO images.
+- **Optional FFmpeg addon (Windows/Linux):** HEVC/AV1 and common FFmpeg containers/codecs; also
+  required for camera playback and export on Windows/Linux x86-64.
+- **Web:** Theora video and images only; MP4/WebM and WebXR are not wired up yet.
 
-The native menu and playback rules now run on a shared C++20 core (`src/core/`) exposed through a
-thin GDExtension (`src/gdextension/`). The rebuilt 1280 × 800 menu is world-locked 1.8 m ahead and
-5° below eye level, with Playback, Home, Display, Audio and Files tabs, ±30 s seek buttons with
-hold-repeat, a non-fighting scrub bar, 0–100% volume/mute, the three fixed home seats, an in-panel
-filesystem Media Browser with common folders/recents, settings persistence, and OpenXR presence
-auto-pause. Paused seeking uses a guarded muted native refresh path.
+## Requirements
 
-The same C++20 core runs through WebAssembly in the flat Web player. Browser MP4/WebM,
-WebXR, Android MediaStore, Cardboard, Steam Frame, camera imports and gaze-only interaction
-remain open. See [the implementation status](docs/design/adr/0002-shared-player-core.md#implementation-status).
+- [Godot 4.8 stable](https://godotengine.org/download) editor binary (set `GODOT_BIN` if it is not
+  on `PATH`)
+- Git with Git LFS
+- Python 3.11+ (3.12 recommended), SCons, CMake 3.20+ and a C++20 compiler
+- Optional: Node + Emscripten 4.0.20 for the WASM core and Web build
+- Android builds: Android SDK, JDK 17 and NDK `28.1.13356709`
+- Desktop packaging: Inno Setup 6 (Windows), `dpkg-deb` (Linux), `hdiutil` (macOS)
 
-### Building and verifying the shared core
+## Quick start (fresh clone)
 
-Use Git LFS, Python 3.11+, SCons, CMake 3.20+, a C++20 compiler and Godot 4.8 stable.
-Set `GODOT_BIN` to the editor executable. The full checks also require Node and
-Emscripten 4.0.20 on PATH or `EMSDK` pointing to an installed SDK.
+After cloning the repository with Git LFS installed:
 
-```powershell
+```bash
+cd vr-theater-360
 git lfs pull
 python -m pip install scons
 python tools/fetch_godot_cpp.py
 python tools/build_gdextension.py
+```
+
+Then open the project in **Godot 4.8**, let it import, and press **Run** (`F5`). For native
+HEVC/AV1/MP4 playback and direct camera playback on Windows x86-64 or Linux, also install the optional
+decoder:
+
+```bash
+python tools/build_video_decoder.py --install
+```
+
+Verify the native core and GDExtension builds with:
+
+```bash
 python tools/verify.py --full
 ```
 
-Use `--full --visual` on a machine with a display to render eye and projection checks.
-For the browser smoke test, build a Web release and run the following with Chrome installed.
+`--full` also checks the WASM bridge, which needs Node and Emscripten 4.0.20 on `PATH` or `EMSDK`.
+See [ADR-0004](docs/design/adr/0004-native-media-compatibility.md) for decoder details and
+cross-compilation.
+
+## Build and deploy
+
+Build scripts are included for Windows (PowerShell) and Linux/macOS (Bash). With no flags they run
+a headless import and create a **debug** build for the host platform in `build/<platform>/debug/`.
+Pass `--package` / `-Package` to create an installer/archive in `build/artifacts/`.
+
+| Platform | Build output | Package |
+| --- | --- | --- |
+| `windows` | `vr-media-player.exe` | portable `.zip` + Inno Setup `.exe` |
+| `linux` | `vr-media-player.x86_64` | portable `.zip` + `.deb` |
+| `macos` | `vr-media-player-macos.zip` | `.app` `.zip` + `.dmg` (ad-hoc signed) |
+| `android` / `cardboard` | `vr-media-player-android.apk` | flat Android APK |
+| `quest` | `vr-media-player-quest.apk` | Meta Quest 3 / 3S OpenXR APK |
+| `pico` | `vr-media-player-pico.apk` | Pico OpenXR APK |
+| `steamframe` | `vr-media-player.arm64` | Linux ARM64 `.zip` |
+| `web` / `wasm` | `index.html` static site | `.zip` |
 
 ```powershell
-npm install --prefix build/browser-tests --ignore-scripts playwright-core@1.58.2 pngjs@7.0.0
-$env:NODE_PATH = (Resolve-Path build/browser-tests/node_modules).Path
-node tests/web_export.js
+# Windows PowerShell
+.\build.ps1                                      # host debug build
+.\build.ps1 -Platform windows -Clean -Release -Package
+.\build.ps1 -Platform quest -Clean -Release -Deploy -Package
 ```
 
-### Export preparation
-
-Build the host debug extension before importing the project. For a native release,
-run `python tools/build_gdextension.py --target release` on the target desktop OS.
-For Android use `--platform android --target release` with NDK 28.1.13356709.
-For flat Web, install the matching Godot 4.8 export templates and run the following
-after building the host extension.
-
-```powershell
-python tools/build_web_core.py
-New-Item -ItemType Directory -Force build/web/release
-& $env:GODOT_BIN --headless --xr-mode off --path . --import
-& $env:GODOT_BIN --headless --xr-mode off --path . --export-release Web build/web/release/index.html
+```bash
+# Linux / macOS
+./build.sh                                       # host debug build
+./build.sh --platform linux --clean --release --package
+./build.sh --platform web --clean --release --package
 ```
 
-## Running from source
-- Fetch Git LFS assets with `git lfs pull` before opening the project. The rendered rooms ship with the project. Blender is only needed to change them.
-- After the first editor import, run `godot --headless --xr-mode off --path . --script tests/home.gd` to exercise the seat controls, aspect ratios and projection changes.
+| Flag (`build.sh` / `build.ps1`) | Effect |
+| --- | --- |
+| `--platform` / `-Platform` | Target platform (defaults to the host platform). |
+| `--clean` / `-Clean` | Remove `build/`, generated `android/` and staged Web core files first. |
+| `--release` / `-Release` | Build optimized release exports instead of debug. |
+| `--deploy` / `-Deploy` | Install on a connected `android`, `quest` or `pico` device with `adb install -r` and launch it. Set `ANDROID_SERIAL` when multiple devices are attached. |
+| `--package` / `-Package` | Create the installer/archive shown above in `build/artifacts/`. |
 
-- The project targets Godot 4.8. Make sure to get a compatible version. You can download a standalone binary on the [Godot Website](https://godotengine.org/download).
+`build.sh` also accepts short flags: `-p`, `-c`, `-r`, `-d`, `-P`.
 
-- For additional native codecs, install a compatible [EIRTeam.FFmpeg](https://github.com/EIRTeam/EIRTeam.FFmpeg/releases) build and its dependencies under `addons/ffmpeg/` before import. These binaries are optional and excluded from Git. Confirm licensing and platform compatibility before distribution.
+- **Android/Quest/Pico** exports need Godot's Android SDK setup and templates. Quest/Pico use the
+  Gradle OpenXR builds; the script downloads the pinned
+  [OpenXR vendors plugin](https://github.com/GodotVR/godot_openxr_vendors) when missing.
+- **Release APK signing** uses `GODOT_ANDROID_KEYSTORE_RELEASE_PATH`,
+  `GODOT_ANDROID_KEYSTORE_RELEASE_USER` and `GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD` when set;
+  otherwise the debug keystore is used for sideloading.
+- **Steam Frame** builds need the Linux ARM64 core and optional decoder built first (the CI
+  workflow does this with the ARM64 cross toolchain). Camera conversion runs on x86-64 desktops.
 
-- To run the application, start Godot, import the project and click `run`.
+## Web, WASM and GitHub Pages
+
+With Emscripten 4.0.20 active, the build script compiles the shared C++20 core to WebAssembly and
+packages the Godot Web export:
+
+```bash
+./build.sh --platform web --release --package
+```
+
+Launch the build locally with any static server:
+
+```bash
+python -m http.server 8000 --directory build/web/release
+```
+
+Then open `http://localhost:8000` or visit the [browser player](https://binbuf.github.io/vr-theater-360/).
+Use **Files → Add file** for images or Theora video. Files stay in browser memory for this session.
+Large files can exceed the browser memory limit.
+
+### Releases
+
+Enable GitHub Actions as the Pages source once. Push a version tag such as `v0.1.0` and publish
+its GitHub Release. Publication triggers two workflows. `release.yml` builds the seven native
+targets and attaches the packages. `pages.yml` builds the WASM player, runs browser playback
+tests, attaches a downloadable ZIP and deploys the same site to Pages. Manual runs on a branch
+build artifacts only. A manual Pages run on a version tag can redeploy that version.
+
+Windows builds are unsigned and macOS uses ad-hoc signing. Android, Quest and Pico builds use
+a temporary key unless signing secrets are configured. Switching keys requires reinstalling the APK.
+
+## Playback quality
+
+Direct camera playback uses both full-resolution tracks. It aligns detail on each side of the
+join and blends a narrow strip. Nearby objects and fast motion can still cause a visible step.
+For Osmo 10-bit footage, use Forward+ to retain the source precision in the uploaded textures.
+Compatibility and MP4 export use 8-bit samples. See [fidelity limits](docs/design/media-access.md#direct-camera-playback).
 
 ## Controls
 
-- Mouse:
-  - right click to open/close the menu
-  - middle click, or hold left button to look around (desktop-mode only)
-  - wheel to change volume
+- **Menu:** `Esc`, right-click, `B`/`Y`, the controller menu/start button or the system select
+  button; on touchscreens double-tap during playback.
+- **Seats:** `1` Theater, `2` Living room, `3` Pool patio.
+- **Playback:** `Space` play/pause; `Left` / `Right` seek 30 s (hold to scrub); `Up` / `Down` or
+  mouse wheel volume. VR controllers mirror these controls, and `A`/`X` toggles playback while the
+  menu is closed.
+- **Menu navigation:** point with the mouse or either VR controller; grip switches the pointer
+  hand; trigger selects. See [player controls](docs/design/player.md) for the full reference.
 
-- Keyboard:
-  - `ESC` to open/close the menu
-  - `Space` to pause video
-  - tap `Left` / `Right` to jump 30 seconds; hold to scrub continuously with acceleration
-	(video); steps to the previous/next image (images)
-  - `Up` / `Down` to change volume in 5% steps, bounded to 0–100% (0 dB maximum)
+## Project docs
 
-- VR Controller (either hand):
-  - `B`/`Y` opens the menu, or goes back one level while it is open; the menu/start or select
-	button toggles it
-  - when the menu is closed:
-	- trigger to pause video
-	- hold joystick / trackpad-dpad left or right to skip and scrub (30 s tap, accelerated hold)
-	- joystick left or right (a quick push) to load the previous/next image in the current folder
-	- joystick up or down to control volume
-  - when the menu is open:
-	- trigger on the pointer hand to click; release over the same control to activate
-	- grip on the other controller to switch the pointer hand without moving the panel
-	- `A`/`X` toggles playback only while the menu is closed
-	- joystick up or down to scroll; the Files tab uses the in-panel Media Browser
+- [Player controls and display modes](docs/design/player.md)
+- [Media access, formats and platform validation](docs/design/media-access.md)
+- [VR support goals](docs/design/support-goals.md)
+- [Architecture decisions](docs/design/adr/)
+- [Third-party licenses and credits](THIRD_PARTY_LICENSES.md)
 
-- In the menu: `−30 s` / `+30 s` jump 30 s on a tap and repeat at growing intervals when held;
-  `Playback`, `Home`, `Display`, `Audio` and `Files` tabs cover the rest of the controls. Seat
-  changes from Home or the flat landing bar keep the current media playing.
+### Current limitations
+
+- Web is flat screen only: WebXR and browser MP4/WebM playback remain open; Web supports Theora
+  and images.
+- Direct camera playback supports [specific dual-track layouts](docs/design/media-access.md#camera-imports)
+  for X4 8K30, MAX H19 5.6K30 and normal-color Osmo 360 4K100. Use **Files → Open**.
+  Both tracks must fit the decoder budget. If playback stutters, **Export to MP4** is optional
+  on desktop. Linux ARM64 playback is experimental.
+- Cardboard viewers run the regular Android APK as a flat app; there is no Cardboard stereo or
+  head-tracking backend.
+- macOS has no prebuilt FFmpeg addon (images and Theora only). Physical headset validation on
+  Quest, Pico and Steam Frame is still pending.

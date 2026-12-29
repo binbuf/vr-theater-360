@@ -23,3 +23,26 @@ web/vrplayer_core.wasm
 web/bridge.generated.js
 *.verify-disabled
 __pycache__/
+
+# Local recordings and release credentials
+*.insv
+*.360
+*.osv
+*.OSV
+*.keystore
+*.jks
+*.log
+.env
+.env.*
+
+# Retired prototype assets and scripts kept in older working copies
+/geometry/gen_plane.py
+/geometry/plane.obj
+/geometry/plane.obj.import
+/material/half_sphere.obj.import
+/material/mono_shader.tres
+/material/stereo_shader*.tres
+/scenes/MenuPlane.gd*
+/scenes/media_detector.gd*
+/scenes/volume_indicator_3d.tscn
+/thirdparty/material-symbols/

@@ -29,7 +29,16 @@ static func _to_array(values: PackedStringArray) -> Array:
 	return out
 
 
-func detect_format(filename: String, frame: Image = null) -> Dictionary:
+func photo_tags(bytes: PackedByteArray) -> String:
+	var header: PackedByteArray = bytes.slice(0, mini(262144, bytes.size()))
+	var payload: Variant = header
+	if _use_web:
+		payload = Marshalls.raw_to_base64(header)
+	var tags: Variant = _call("photo_tags", [payload])
+	return str(tags) if tags != null else ""
+
+
+func detect_format(filename: String, frame: Image = null, tags: String = "") -> Dictionary:
 	var sample := PackedByteArray()
 	var size := Vector2i.ZERO
 	if frame != null and not frame.is_empty():
@@ -43,7 +52,7 @@ func detect_format(filename: String, frame: Image = null) -> Dictionary:
 	var payload: Variant = sample
 	if _use_web:
 		payload = Marshalls.raw_to_base64(sample) if not sample.is_empty() else ""
-	var result: Variant = _call("detect_format", [filename, payload, size.x, size.y])
+	var result: Variant = _call("detect_format", [filename, payload, size.x, size.y, tags])
 	return result if result is Dictionary else {}
 
 

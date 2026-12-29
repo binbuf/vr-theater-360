@@ -1,0 +1,56 @@
+name: Native media compatibility
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and test core
+        run: |
+          python -m pip install scons
+          python tools/fetch_godot_cpp.py
+          cmake -S . -B build/core
+          cmake --build build/core --config Debug
+          ctest --test-dir build/core -C Debug --output-on-failure
+      - name: Cache checked FFmpeg SDK
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/decoder/*.zip
+            build/decoder/*.tar.xz
+            build/decoder/arm64/*.tar.xz
+          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tools/build_video_decoder.py') }}
+      - name: Build core and optional video extension
+        run: |
+          python tools/build_gdextension.py
+          python tools/build_gdextension.py --target release
+          python tools/build_video_decoder.py --install
+      - name: Check Linux linkage
+        if: runner.os == 'Linux'
+        run: |
+          for binary in addons/ffmpeg/*/libgdffmpeg*.so addons/vrplayer_core/bin/*.so; do
+            ldd "$binary" > build/deps.txt
+            if grep -F 'not found' build/deps.txt; then exit 1; fi
+          done
+          if [ "$(uname -m)" = x86_64 ]; then
+            ldd addons/ffmpeg/linux64/camera_import > build/deps.txt
+            if grep -F 'not found' build/deps.txt; then exit 1; fi
+          fi

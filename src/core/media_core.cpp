@@ -147,41 +147,93 @@ struct Frame {
 };
 }  // namespace
 
+std::string photo_tags(std::span<const std::uint8_t> header) {
+    if (header.empty()) return {};
+    const std::string text(reinterpret_cast<const char*>(header.data()),
+                           std::min<std::size_t>(header.size(), 256 * 1024));
+    // Only accept namespaced attributes or simple text elements, never expand XML entities.
+    const auto tag = [&](const std::string& key, const std::string& value) {
+        return text.find(key + "=\"" + value + "\"") != std::string::npos ||
+               text.find(key + "='" + value + "'") != std::string::npos ||
+               text.find("<" + key + ">" + value + "</" + key + ">") != std::string::npos;
+    };
+    std::string tags;
+    if (tag("GPano:ProjectionType", "equirectangular") || tag("GSpherical:ProjectionType", "equirectangular"))
+        tags = "_360";
+    if (tag("GSpherical:StereoMode", "top-bottom")) tags += "_TB";
+    if (tag("GSpherical:StereoMode", "left-right")) tags += "_LR";
+    if (tag("GSpherical:StereoMode", "mono")) tags += "_mono";
+    return tags;
+}
+
 DisplayFormat detect_format(const std::string& name, std::span<const std::uint8_t> pixels,
-                            int width, int height) {
+                            int width, int height, const std::string& metadata) {
     DisplayFormat result;
     int projection = -1, layout = -1;
-    std::string token;
-    const auto consume = [&]() {
-        if (token == "eac" || token == "eac360") projection = 3;
-        if (projection < 0) {
-            if (token == "vr180" || token == "180" || token == "180x180" || token == "180x360" ||
-                token == "vr1803d" || token == "180sbs" || token == "180tb") projection = 1;
-            if (token == "vr360" || token == "360" || token == "360x180" || token == "equirect" ||
-                token == "equirectangular" || token == "360sbs" || token == "360tb") projection = 2;
-            if (token == "flat") projection = 0;
-        }
-        if (token == "sbs" || token == "hsbs" || token == "fsbs" || token == "sbs3d" ||
-            token == "180sbs" || token == "360sbs" || token == "sidebyside" || token == "lr" || token == "rl") layout = 0;
-        if (token == "tb" || token == "ou" || token == "htb" || token == "ftb" ||
-            token == "180tb" || token == "360tb" || token == "tb3d" || token == "topbottom" || token == "overunder" || token == "bt") layout = 1;
-        if (token == "hsbs" || token == "htb") result.half_resolution = true;
-        if (token == "bt" || token == "rl") result.swap = true;
-        if (token == "mono") layout = 2;
-        token.clear();
+    const auto packing = [&](const std::string& t) {
+        const int previous = layout;
+        if (t == "sbs" || t == "hsbs" || t == "fsbs" || t == "sbs3d" || t == "3dh" ||
+            t == "sidebyside" || t == "lr" || t == "rl") layout = 0;
+        else if (t == "tb" || t == "ou" || t == "htb" || t == "ftb" || t == "hou" ||
+                 t == "fou" || t == "tb3d" || t == "3dv" || t == "topbottom" ||
+                 t == "overunder" || t == "bt") layout = 1;
+        else if (t == "mono" || t == "2d") layout = 2;
+        else return false;
+        const bool order = t == "lr" || t == "rl" || t == "bt";
+        if (previous != layout || !order)
+            result.half_resolution = t == "hsbs" || t == "htb" || t == "hou";
+        if (previous != layout || order) result.swap = t == "bt" || t == "rl";
+        return true;
     };
     std::string base = lower_copy(name.substr(name.find_last_of("/\\") + 1));
     base.resize(std::min(base.size(), base.find_last_of('.')));
-    for (char& c : base) {
-        if (!std::isalnum(static_cast<unsigned char>(c))) c = ' ';
-    }
-    if (base.find("side by side") != std::string::npos) layout = 0;
-    if (base.find("top and bottom") != std::string::npos || base.find("over under") != std::string::npos) layout = 1;
+    for (char& c : base) if (!std::isalnum(static_cast<unsigned char>(c))) c = ' ';
+    base = " " + base + " ";
+    if (base.find(" side by side ") != std::string::npos) layout = 0;
+    if (base.find(" top and bottom ") != std::string::npos || base.find(" top bottom ") != std::string::npos ||
+        base.find(" over under ") != std::string::npos) layout = 1;
+    if (base.find(" dual fisheye ") != std::string::npos) projection = 5;
+    const bool dual = projection == 5;
+    std::string token;
     for (char c : base) {
-        if (c == ' ') consume();
-        else token += c;
+        if (c != ' ') { token += c; continue; }
+        std::string t;
+        t.swap(token);
+        if (t.empty() || packing(t)) continue;
+        if (t == "flat") projection = 0;
+        else if (t == "eac" || t == "eac360" || t == "360eac") projection = 3;
+        else if (t == "dfisheye" || t == "dualfisheye" || t == "dualfe") projection = 5;
+        else if (t == "fisheye" || t == "fe180" || t == "180fisheye") {
+            if (projection != 5) projection = 4;
+        } else if (t == "cubemap" || t == "c3x2" || t == "c6x1" || t == "c1x6" || t == "cross4x3" || t == "cross3x4") {
+            projection = 6;
+            if (t != "cubemap") result.cube_layout = t == "c6x1" ? 1 : t == "c1x6" ? 2 : t == "cross4x3" ? 3 : t == "cross3x4" ? 4 : 0;
+        } else if (projection < 0 && (t == "360x180" || t == "equirect" || t == "equirectangular")) projection = 2;
+        else if (projection < 0 && (t == "180x180" || t == "180x360")) projection = 1;
+        else {
+            if (t.starts_with("vr")) t.erase(0, 2);
+            const bool fish = t.starts_with("fisheye") || t.starts_with("mkx") || t.starts_with("fe");
+            if (fish) t.erase(0, t.starts_with("fisheye") ? 7 : t.starts_with("mkx") ? 3 : 2);
+            if (t.size() < 3 || !is_digit(t[0]) || !is_digit(t[1]) || !is_digit(t[2])) continue;
+            const int angle = (t[0] - '0') * 100 + (t[1] - '0') * 10 + t[2] - '0';
+            if (angle != 360 && (angle < 180 || angle > 220 || angle % 5 != 0)) continue;
+            const auto tail = t.substr(3);
+            if (!tail.empty() && tail != "3d" && tail != "fisheye" && !packing(tail)) continue;
+            if (angle != 360) result.fov = angle;
+            if (projection != 5 && (fish || tail == "fisheye")) projection = 4;
+            else if (projection < 0) projection = angle == 360 ? 2 : 1;
+        }
     }
-    consume();
+    if (dual) projection = 5;
+    // Explicit filename choices win independently; embedded stream tags fill the gaps.
+    if (!metadata.empty() && (projection < 0 || layout < 0)) {
+        const auto tags = detect_format(metadata + ".tags", {}, 0, 0);
+        if (projection < 0 && tags.projection != 0) projection = tags.projection;
+        if (layout < 0 && (tags.stereo || metadata.find("_mono") != std::string::npos)) {
+            layout = tags.stereo ? tags.layout : 2;
+            result.swap = tags.swap;
+        }
+    }
     result.complete_hints = projection >= 0 && layout >= 0;
     result.informative = projection >= 0 || layout >= 0;
     const Frame frame{pixels, width, height};
@@ -235,6 +287,10 @@ MediaCapabilities capabilities_for_preset(const std::string& preset) {
         caps.video_exts = {"ogv"};
     } else if (preset == "web_target") {
         caps.video_exts = {"mp4", "webm", "ogv"};
+    } else if (preset == "desktop_camera" || preset == "direct_camera") {
+        caps.video_exts = kFfmpegVideo;
+        caps.camera_exts = {"insv", "360", "osv"};
+        caps.direct_camera = preset == "direct_camera";
     } else if (preset == "android_ffmpeg" || preset == "desktop_ffmpeg") {
         caps.video_exts = kFfmpegVideo;
     } else {
@@ -262,6 +318,7 @@ MediaType classify_extension(const std::string& extension, const MediaCapabiliti
     if (contains_case_insensitive(caps.image_exts, ext)) {
         return MediaType::Image;
     }
+    if (contains_case_insensitive(caps.camera_exts, ext)) return MediaType::Camera;
     return MediaType::Other;
 }
 
@@ -306,7 +363,7 @@ std::vector<std::string> build_playlist(const std::vector<MediaEntry>& entries,
     const std::vector<MediaEntry> filtered = filter_entries(entries, caps, false);
     std::vector<std::string> playlist;
     for (const MediaEntry& entry : filtered) {
-        if (!entry.is_dir && is_media_name(entry.name, caps)) {
+        if (!entry.is_dir && (caps.direct_camera || classify_path(entry.name, caps) != MediaType::Camera)) {
             playlist.push_back(entry.path);
         }
     }

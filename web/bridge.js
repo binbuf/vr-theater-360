@@ -55,9 +55,10 @@
     }
 
     var media = {
-      detect_format: (name, encoded, width, height) => {
+      photo_tags: encoded => Module.mediaPhotoTags(Uint8Array.from(atob(encoded), c => c.charCodeAt(0))),
+      detect_format: (name, encoded, width, height, tags = "") => {
         const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
-        return Module.mediaDetectFormat(name, bytes, width, height);
+        return Module.mediaDetectFormat(name, bytes, width, height, tags);
       },
       get_capabilities: Module.mediaCapabilities,
       filter_entries: Module.mediaFilterEntries,

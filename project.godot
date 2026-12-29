@@ -74,7 +74,7 @@ environment/defaults/default_environment="res://default_env.tres"
 [xr]
 
 openxr/enabled=true
-openxr/extensions/hand_tracking=false
 openxr/submit_depth_buffer=true
 openxr/startup_alert=false
 shaders/enabled=true
+openxr/extensions/hand_tracking.editor=false

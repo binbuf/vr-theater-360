@@ -6,7 +6,7 @@ Accepted design; M1 native implementation in progress. The original player used 
 
 Native builds use the in-panel Files browser. GDScript collects directory entries, and the C++ core handles media filtering, folders-first natural sorting, playlist order, history validation, capability presets, projection detection and settings serialization. The optional native FFmpeg addon supplies additional container and codec support.
 
-The flat Web player uses the same browser with an Add file button. A user-selected image or Theora file is copied in chunks into the session’s virtual filesystem. This consumes memory proportional to the file size. Reload clears the imported library and settings. Large-file streaming, browser MP4/WebM, WebXR, Android MediaStore/SAF, persistent permission providers and camera import adapters remain planned.
+The flat Web player uses the same browser with an Add file button. A user-selected image or Theora file is copied in chunks into the session’s virtual filesystem. This consumes memory proportional to the file size. Reload clears the imported library and settings. Large-file streaming, browser MP4/WebM, WebXR, Android MediaStore/SAF, and persistent permission providers remain planned. The [native decoder and camera importer](adr/0004-native-media-compatibility.md) are optional.
 
 ## Files and playlists
 
@@ -75,9 +75,27 @@ Measure decode, upload and rendering costs separately, including memory use and 
 
 ## Camera imports
 
-Keep Insta360 INSV, GoPro MAX .360 and DJI OSV out of direct playback. Offer a separate local import only for validated models. Check signatures, companion files, stream layout, projection, calibration, motion metadata and audio per generation. Determine whether stitching or stabilization is needed from the recording. Reject unknown layouts and explain missing files.
+Windows and Linux x86-64 builds with the optional FFmpeg addon offer **Open** and **Export to MP4** separately in Files. Both paths validate the container, camera model, video tracks, timing, calibration and stereo AAC. The supported layouts contain both views. A different model, a split companion recording or incompatible calibration requires a stitched vendor export. No proxy files are needed.
 
-Show options, estimated space, progress, cancellation and errors. Validate the resulting equirectangular MP4 for seams, horizon and audio sync before claiming support. Review decoder, stitcher and SDK redistribution terms. Validate Windows and Linux desktop first. Gate standalone imports on ARM64 tooling, quality, sustained performance and power use. Use pre-stitched files on Web, Cardboard and initially macOS.
+| Source | Tested layout | Mapping and horizon |
+| --- | --- | --- |
+| Insta360 X4 INSV | 8K, two 3840² HEVC tracks at 30000/1001 fps | V3 factory calibration, bounded first-frame overlap refinement and smoothed acceleration |
+| GoPro MAX .360 | First generation H19, 5.6K, two 4096×1344 HEVC tracks at 30000/1001 fps | EAC tiles with duplicated seam columns and GPMF gravity |
+| DJI Osmo 360 OSV | Original model, normal color 4K100, two 1920² Main10 HEVC tracks | OQ101 calibration, measured outer lens correction and per-frame attitude |
+
+For export, select an output folder and width (2048, 3840, 5376 or 7680). The estimate includes a reserve and actual space depends on duration and encoder. The default is 2048. Larger outputs may upscale the source. **Level horizon** is optional and preserves camera turns. It does not implement full vendor stabilization, depth-based reconstruction, lens-guard profiles, HDR or log grading. Check moving seams and nearby objects before relying on a conversion.
+
+Output is a new 2∶1 8-bit SDR mono equirectangular MP4 with spherical metadata and the original stereo AAC. Auto tries NVIDIA HEVC then CPU SVT-AV1. CPU forces the latter. Progress and cancellation use a separate process and temporary directory beside the destination. Publishing never overwrites an existing file. Source media, location tracks and motion metadata stay local. Only the selected audio and rendered video go into the MP4. On platforms without direct playback, prepare a panorama on desktop and use a codec the target supports.
+
+## Direct camera playback
+
+[ADR 0005](adr/0005-direct-camera-playback.md) describes the camera backend. **Open** reads the original in place and starts a mono 360° view without creating a proxy, export or sidecar. Use **Display → Level horizon** during playback. The viewer keeps calibration and motion in memory for the open recording. Only **Export to MP4** starts conversion.
+
+Files probes candidates asynchronously and commits a new item after its first pair reaches the renderer. Unsupported models and missing tracks leave the current item and history intact. Selecting another file cancels the pending request. Next and Previous skip rejected camera candidates in the current direction. History records successful opens only.
+
+The [seam matcher](adr/0005-direct-camera-playback.md#seam-correction) runs on original luma for playback and export. Playback uploads both tracks at the coded resolution and corrects left-sited 4:2:0 chroma. Projection uses bilinear texture filtering into the current display or XR eye buffer. The X4 and MAX samples contain 8-bit video. The Osmo sample retains 10-bit values through the RenderingDevice texture path. Compatibility and MP4 export use 8-bit output. A 10-bit texture does not guarantee a 10-bit display path. The output resolution, viewing angle, optics and compositor all affect visible detail.
+
+Windows and Linux desktop builds try hardware decoding and can fall back to software. The Playback tab reports the decoder, missing horizon data and the 8-bit Compatibility preview of 10-bit sources. Reducing eye resolution helps rendering only. If decoding cannot keep up, the optional export can create a less demanding single-track file. Linux ARM64 direct playback is experimental and has no bundled exporter. Mobile, macOS and Web retain their platform codec restrictions.
 
 ## Independent validation
 

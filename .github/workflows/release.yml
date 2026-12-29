@@ -1,25 +1,20 @@
-name: Build & Release
+name: Native releases
 
 on:
-  push:
-    branches: [main]
-    tags: ['v*']
-  pull_request:
+  release:
+    types: [published]
   workflow_dispatch:
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 permissions:
-  contents: write
-  pages: write
-  id-token: write
+  contents: read
 
 jobs:
   build:
     name: Build ${{ matrix.platform }}
     runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -27,13 +22,17 @@ jobs:
           - platform: windows
             os: windows-latest
           - platform: linux
-            os: ubuntu-latest
+            os: ubuntu-24.04
           - platform: macos
             os: macos-latest
           - platform: android
-            os: ubuntu-latest
-          - platform: web
-            os: ubuntu-latest
+            os: ubuntu-24.04
+          - platform: quest
+            os: ubuntu-24.04
+          - platform: pico
+            os: ubuntu-24.04
+          - platform: steamframe
+            os: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -42,7 +41,7 @@ jobs:
           fetch-depth: 0 # tags are used for the artifact version
 
       - name: Set up JDK 17 (Android)
-        if: matrix.platform == 'android'
+        if: matrix.platform == 'android' || matrix.platform == 'quest' || matrix.platform == 'pico'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -53,72 +52,10 @@ jobs:
         shell: pwsh
         run: choco install innosetup -y --no-progress
 
-      - name: Cache Godot 4.8 and export templates
-        id: cache-godot
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/godot-ci
-            ~/.local/share/godot/export_templates/4.8.stable
-            ~/Library/Application Support/Godot/export_templates/4.8.stable
-            ~/AppData/Roaming/Godot/export_templates/4.8.stable
-          key: godot-4.8-stable-templates-v1-${{ runner.os }}
+      - uses: ./.github/actions/setup-godot
 
-      - name: Install Godot 4.8 (Linux)
-        if: runner.os == 'Linux' && steps.cache-godot.outputs.cache-hit != 'true'
-        run: |
-          set -e
-          mkdir -p "$HOME/godot-ci" "$HOME/.local/share/godot/export_templates/4.8.stable"
-          curl -fsSL -o /tmp/godot.zip "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_linux.x86_64.zip"
-          unzip -q -o /tmp/godot.zip -d "$HOME/godot-ci"
-          chmod +x "$HOME/godot-ci/Godot_v4.8-stable_linux.x86_64"
-          curl -fsSL -o /tmp/templates.tpz "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz"
-          unzip -q -j /tmp/templates.tpz 'templates/*' -d "$HOME/.local/share/godot/export_templates/4.8.stable"
-          rm -f /tmp/godot.zip /tmp/templates.tpz
-
-      - name: Install Godot 4.8 (Windows)
-        if: runner.os == 'Windows' && steps.cache-godot.outputs.cache-hit != 'true'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $bin = Join-Path $env:USERPROFILE 'godot-ci'
-          $tpl = Join-Path $env:APPDATA 'Godot\export_templates\4.8.stable'
-          New-Item -ItemType Directory -Force -Path $bin, $tpl | Out-Null
-          Invoke-WebRequest -Uri 'https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_win64.exe.zip' -OutFile "$env:TEMP\godot.zip" -UseBasicParsing
-          Expand-Archive -Path "$env:TEMP\godot.zip" -DestinationPath $bin -Force
-          Invoke-WebRequest -Uri 'https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz' -OutFile "$env:TEMP\templates.zip" -UseBasicParsing
-          Expand-Archive -Path "$env:TEMP\templates.zip" -DestinationPath "$env:TEMP\templates" -Force
-          Copy-Item -Path "$env:TEMP\templates\templates\*" -Destination $tpl -Force
-          Remove-Item -Recurse -Force "$env:TEMP\templates", "$env:TEMP\godot.zip", "$env:TEMP\templates.zip"
-
-      - name: Install Godot 4.8 (macOS)
-        if: runner.os == 'macOS' && steps.cache-godot.outputs.cache-hit != 'true'
-        run: |
-          set -e
-          mkdir -p "$HOME/godot-ci" "$HOME/Library/Application Support/Godot/export_templates/4.8.stable"
-          curl -fsSL -o /tmp/godot.zip "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_macos.$(uname -m).zip"
-          unzip -q -o /tmp/godot.zip -d "$HOME/godot-ci"
-          curl -fsSL -o /tmp/templates.tpz "https://github.com/godotengine/godot/releases/download/4.8-stable/Godot_v4.8-stable_export_templates.tpz"
-          unzip -q -j /tmp/templates.tpz 'templates/*' -d "$HOME/Library/Application Support/Godot/export_templates/4.8.stable"
-          rm -f /tmp/godot.zip /tmp/templates.tpz
-
-      - name: Configure Godot path (Linux / macOS)
-        if: runner.os != 'Windows'
-        run: |
-          if [ "$RUNNER_OS" = "macOS" ]; then
-            echo "GODOT_BIN=$HOME/godot-ci/Godot.app/Contents/MacOS/Godot" >> "$GITHUB_ENV"
-          else
-            echo "GODOT_BIN=$HOME/godot-ci/Godot_v4.8-stable_linux.x86_64" >> "$GITHUB_ENV"
-          fi
-
-      - name: Configure Godot path (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          "GODOT_BIN=$env:USERPROFILE\godot-ci\Godot_v4.8-stable_win64_console.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-
-      - name: Configure Android release keystore (optional secrets)
-        if: matrix.platform == 'android'
+      - name: Configure Android signing (optional release key, debug fallback)
+        if: matrix.platform == 'android' || matrix.platform == 'quest' || matrix.platform == 'pico'
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_USER: ${{ secrets.ANDROID_KEYSTORE_USER }}
@@ -129,6 +66,18 @@ jobs:
             echo "GODOT_ANDROID_KEYSTORE_RELEASE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
             echo "GODOT_ANDROID_KEYSTORE_RELEASE_USER=$ANDROID_KEYSTORE_USER" >> "$GITHUB_ENV"
             echo "GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=$ANDROID_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          else
+            # Unsigned release builds fall back to a throwaway debug keystore so
+            # the APKs can be sideloaded without repository signing secrets.
+            keystore="$RUNNER_TEMP/debug-fallback.keystore"
+            keytool -genkeypair -v \
+              -keystore "$keystore" \
+              -storepass android -keypass android \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_PATH=$keystore" >> "$GITHUB_ENV"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_USER=androiddebugkey" >> "$GITHUB_ENV"
+            echo "GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD=android" >> "$GITHUB_ENV"
           fi
 
       - uses: actions/setup-python@v5
@@ -144,8 +93,20 @@ jobs:
           ctest --test-dir build/core -C Debug --output-on-failure
 
       - name: Install Android NDK
-        if: matrix.platform == 'android'
+        if: matrix.platform == 'android' || matrix.platform == 'quest' || matrix.platform == 'pico'
         run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.1.13356709"'
+
+      - name: Configure Android export paths
+        if: matrix.platform == 'android' || matrix.platform == 'quest' || matrix.platform == 'pico'
+        run: |
+          mkdir -p "$HOME/.config/godot"
+          printf '[gd_resource type="EditorSettings" format=3]\n\n[resource]\nexport/android/android_sdk_path = "%s"\nexport/android/java_sdk_path = "%s"\n' "$ANDROID_HOME" "$JAVA_HOME" > "$HOME/.config/godot/editor_settings-4.8.tres"
+
+      - name: Install Linux ARM64 cross toolchain (Steam Frame)
+        if: matrix.platform == 'steamframe'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
 
       - name: Build editor extension
         run: python tools/build_gdextension.py
@@ -155,112 +116,50 @@ jobs:
         run: python tools/build_gdextension.py --target release
 
       - name: Build Android release extension
-        if: matrix.platform == 'android'
+        if: matrix.platform == 'android' || matrix.platform == 'quest' || matrix.platform == 'pico'
         run: python tools/build_gdextension.py --platform android --target release
+
+      - name: Build Linux ARM64 release extension (Steam Frame)
+        if: matrix.platform == 'steamframe'
+        env:
+          CROSS_COMPILE: aarch64-linux-gnu-
+        run: python tools/build_gdextension.py --platform linux --arch arm64 --target release
+
+      - name: Build optional FFmpeg decoder
+        if: matrix.platform == 'windows' || matrix.platform == 'linux' || matrix.platform == 'steamframe'
+        run: python tools/build_video_decoder.py --install
+
+      - name: Build optional FFmpeg decoder (Steam Frame)
+        if: matrix.platform == 'steamframe'
+        env:
+          CROSS_COMPILE: aarch64-linux-gnu-
+        run: python tools/build_video_decoder.py --install --arch arm64
 
       - name: Build Windows
         if: matrix.platform == 'windows'
         shell: pwsh
-        run: ./build.ps1 -Platform windows -Clean -Release
+        run: ./build.ps1 -Platform windows -Release -Package
 
-      - name: Build Linux
+      - name: Export and package
+        if: runner.os != 'Windows'
+        run: bash build.sh --platform "${{ matrix.platform }}" --release --package
+
+      - name: Include corresponding decoder source and build scripts
         if: matrix.platform == 'linux'
         run: |
-          chmod +x build.sh
-          ./build.sh --platform linux --clean --release
+          curl --retry 4 -fLsS https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/c9f829d6537c35a5754b54464cc884e3ad4b69ac -o build/artifacts/ffmpeg-c9f829d653.tar.gz
+          curl --retry 4 -fLsS https://codeload.github.com/FFmpeg-Builds/FFmpeg-Builds/tar.gz/a6222845551dbde93de4ada2df6b9e3b0057830a -o build/artifacts/ffmpeg-builds-a622284555.tar.gz
 
-      - name: Build macOS
-        if: matrix.platform == 'macos'
-        run: |
-          chmod +x build.sh
-          ./build.sh --platform macos --clean --release
-
-      - name: Build Android
-        if: matrix.platform == 'android'
-        run: |
-          chmod +x build.sh
-          ./build.sh --platform android --clean --release
-
-      - name: Install Emscripten for the shared Web core
-        if: matrix.platform == 'web'
-        uses: mymindstorm/setup-emsdk@v14
-        with:
-          version: '4.0.20'
-
-      - name: Build Web
-        if: matrix.platform == 'web'
-        run: |
-          chmod +x build.sh
-          ./build.sh --platform web --clean --release
-
-      - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.platform }}-artifacts
           path: build/artifacts/*
           if-no-files-found: error
 
-      - name: Upload web build for GitHub Pages
-        if: matrix.platform == 'web'
-        uses: actions/upload-artifact@v4
-        with:
-          name: web-pages
-          path: build/web/release
-          if-no-files-found: error
-
-  release:
-    name: Create GitHub release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download all artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: dist
-          pattern: '*-artifacts'
-          merge-multiple: true
-
-      - name: Create or update release
+      - name: Attach packages to published release
+        if: github.event_name == 'release'
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          ls -la dist
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" dist/* \
-              --title "VR Media Player $GITHUB_REF_NAME" \
-              --generate-notes --verify-tag
-          fi
-
-  pages:
-    name: Deploy web build to GitHub Pages
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
-    needs: build
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Download web build
-        uses: actions/download-artifact@v4
-        with:
-          name: web-pages
-          path: _site
-
-      - name: Prepare pages
-        run: touch _site/.nojekyll
-
-      - name: Setup Pages
-        uses: actions/configure-pages@v5
-
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: _site
-
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$RELEASE_TAG" build/artifacts/* --clobber

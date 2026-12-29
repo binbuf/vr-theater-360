@@ -1,0 +1,315 @@
+diff --git a/ffmpeg_video_stream.h b/ffmpeg_video_stream.h
+index 3f7b1a3..55215d5 100644
+--- a/ffmpeg_video_stream.h
++++ b/ffmpeg_video_stream.h
+@@ -152,6 +152,7 @@ protected:
+ 
+ public:
+ 	Error load(Ref<FileAccess> p_file_access);
++	String spatial_tags() const { return decoder->spatial_tags(); }
+ 
+ 	STREAM_FUNC_REDIRECT_0_CONST(bool, is_paused);
+ 	STREAM_FUNC_REDIRECT_1(void, update, double, p_delta);
+@@ -183,6 +184,7 @@ protected:
+ 		if (pb->load(fa) != OK) {
+ 			return nullptr;
+ 		}
++		set_meta("spatial_tags", pb->spatial_tags());
+ 		return pb;
+ 	}
+ 
+diff --git a/gdextension_build/command_queue_mt.h b/gdextension_build/command_queue_mt.h
+index cbfe33a..a424706 100644
+--- a/gdextension_build/command_queue_mt.h
++++ b/gdextension_build/command_queue_mt.h
+@@ -305,7 +305,7 @@ using namespace godot;
+ 
+ class CommandQueueMT {
+ 	struct SyncSemaphore {
+-		Ref<core_bind::Semaphore> sem;
++		Ref<CoreBind::Semaphore> sem;
+ 		bool in_use = false;
+ 		SyncSemaphore() {
+ 			sem.instantiate();
+@@ -346,8 +346,8 @@ class CommandQueueMT {
+ 
+ 	LocalVector<uint8_t> command_mem;
+ 	SyncSemaphore sync_sems[SYNC_SEMAPHORES];
+-	Ref<core_bind::Mutex> mutex;
+-	Ref<core_bind::Semaphore> sync;
++	Ref<CoreBind::Mutex> mutex;
++	Ref<CoreBind::Semaphore> sync;
+ 
+ 	template <class T>
+ 	T *allocate() {
+diff --git a/gdextension_build/ffmpeg_download.py b/gdextension_build/ffmpeg_download.py
+index a41bdc6..6abfb42 100644
+--- a/gdextension_build/ffmpeg_download.py
++++ b/gdextension_build/ffmpeg_download.py
+@@ -8,12 +8,12 @@ import SCons
+ FFMPEG_DOWNLOAD_WIN64 = "https://github.com/EIRTeam/FFmpeg-Builds/releases/download/autobuild-2023-07-24-08-52/ffmpeg-N-111611-g5b11ee9429-win64-lgpl-godot.tar.xz"
+ FFMPEG_DOWNLOAD_LINUX64 = "https://github.com/EIRTeam/FFmpeg-Builds/releases/download/autobuild-2023-07-24-08-52/ffmpeg-N-111611-g5b11ee9429-linux64-lgpl-godot.tar.xz"
+ ffmpeg_versions = {
+-    "avcodec": "60",
+-    "avfilter": "9",
+-    "avformat": "60",
+-    "avutil": "58",
+-    "swresample": "4",
+-    "swscale": "7",
++    "avcodec": "62",
++    "avfilter": "11",
++    "avformat": "62",
++    "avutil": "60",
++    "swresample": "6",
++    "swscale": "9",
+ }
+ 
+ 
+diff --git a/gdextension_build/sync_compat.h b/gdextension_build/sync_compat.h
+index 8744c98..e0b6964 100644
+--- a/gdextension_build/sync_compat.h
++++ b/gdextension_build/sync_compat.h
+@@ -37,10 +37,10 @@
+ #include <godot_cpp/classes/mutex.hpp>
+ #include <godot_cpp/classes/semaphore.hpp>
+ 
+-namespace CoreBind {
+-using Mutex = godot::Mutex;
++namespace godot::CoreBind {
++
+ using Semaphore = godot::Semaphore;
+-}; //namespace CoreBind
++}; //namespace godot::CoreBind
+ 
+ #else
+ 
+diff --git a/register_types.cpp b/register_types.cpp
+index 91fdd15..6e2a0da 100644
+--- a/register_types.cpp
++++ b/register_types.cpp
+@@ -33,6 +33,10 @@
+ #ifdef GDEXTENSION
+ #include "gdextension_build/gdex_print.h"
+ #include <godot_cpp/classes/resource_loader.hpp>
++extern "C" {
++#include <libavformat/avformat.h>
++#include <libavcodec/avcodec.h>
++}
+ #else
+ #include "core/object/class_db.h"
+ #include "core/string/print_string.h"
+@@ -83,7 +87,7 @@ void initialize_ffmpeg_module(ModuleInitializationLevel p_level) {
+ 	if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) {
+ 		return;
+ 	}
+-	print_codecs();
++	if (OS::get_singleton()->is_stdout_verbose()) print_codecs();
+ 
+ #if defined(ENABLE_STREAM_INFO) && !defined(GDEXTENSION)
+ 	GDREGISTER_CLASS(FFmpegStreamInfo);
+diff --git a/video_decoder.cpp b/video_decoder.cpp
+index cbe747a..82ab4ac 100644
+--- a/video_decoder.cpp
++++ b/video_decoder.cpp
+@@ -33,6 +33,10 @@
+ 
+ extern "C" {
+ #include "libavcodec/avcodec.h"
++#include <libavutil/hwcontext.h>
++#include <libavutil/stereo3d.h>
++#include <libavutil/spherical.h>
++#include <cstdlib>
+ #include "libavcodec/codec.h"
+ #include "libavcodec/codec_id.h"
+ #include "libavformat/avformat.h"
+@@ -130,6 +134,8 @@ void VideoDecoder::prepare_decoding() {
+ 	format_context = avformat_alloc_context();
+ 	ERR_FAIL_NULL_MSG(format_context, "Failed to allocate FFmpeg format context.");
+ 	format_context->pb = io_context;
++	// Local playback only. Do not follow playlists, references or network URLs.
++	format_context->io_open = [](AVFormatContext *, AVIOContext **, const char *, int, AVDictionary **) { return AVERROR(EACCES); };
+ 	format_context->flags |= AVFMT_FLAG_GENPTS;
+ 	format_context->video_codec = forced_video_codec;
+ 
+@@ -198,6 +204,73 @@ void VideoDecoder::prepare_decoding() {
+ 	}
+ }
+ 
++String VideoDecoder::spatial_tags() const {
++	String tags;
++	const AVCodecParameters *par = video_stream->codecpar;
++	for (int i = 0; i < par->nb_coded_side_data; ++i) {
++		const auto &side = par->coded_side_data[i];
++		if (side.type == AV_PKT_DATA_SPHERICAL && side.size >= sizeof(AVSphericalMapping)) {
++			const auto *map = reinterpret_cast<const AVSphericalMapping *>(side.data);
++			if (map->projection == AV_SPHERICAL_EQUIRECTANGULAR) tags += "_360";
++			if (map->projection == AV_SPHERICAL_EQUIRECTANGULAR_TILE &&
++					map->bound_left == 0x40000000 && map->bound_right == 0x40000000 &&
++					!map->bound_top && !map->bound_bottom) tags += "_180";
++			if (map->projection == AV_SPHERICAL_CUBEMAP && !map->padding) tags += "_cubemap";
++		}
++		if (side.type == AV_PKT_DATA_STEREO3D && side.size >= sizeof(AVStereo3D)) {
++			const auto *st = reinterpret_cast<const AVStereo3D *>(side.data);
++			const bool invert = st->flags & AV_STEREO3D_FLAG_INVERT;
++			if (st->type == AV_STEREO3D_SIDEBYSIDE) tags += invert ? "_RL" : "_LR";
++			if (st->type == AV_STEREO3D_TOPBOTTOM) tags += invert ? "_BT" : "_TB";
++			if (st->type == AV_STEREO3D_2D) tags += "_mono";
++		}
++	}
++	return tags;
++}
++
++static AVPixelFormat select_surface(AVCodecContext *ctx, const AVPixelFormat *formats) {
++	const auto device = reinterpret_cast<AVHWDeviceContext *>(ctx->hw_device_ctx->data)->type;
++	for (auto f = formats; *f != AV_PIX_FMT_NONE; ++f) {
++		if ((device == AV_HWDEVICE_TYPE_D3D11VA && *f == AV_PIX_FMT_D3D11) ||
++				(device == AV_HWDEVICE_TYPE_VAAPI && *f == AV_PIX_FMT_VAAPI)) return *f;
++	}
++	for (auto f = formats; *f != AV_PIX_FMT_NONE; ++f) {
++		if (!is_hardware_pixel_format(*f)) return *f;
++	}
++	return AV_PIX_FMT_NONE;
++}
++
++AVCodecContext *open_video(const AVStream *stream, const AVCodec *decoder, bool hardware) {
++	const auto id = stream->codecpar->codec_id;
++	if (hardware) {
++		if ((id != AV_CODEC_ID_HEVC && id != AV_CODEC_ID_AV1) || std::getenv("VRPLAYER_SOFTWARE_DECODE")) return nullptr;
++		decoder = avcodec_find_decoder_by_name(id == AV_CODEC_ID_HEVC ? "hevc" : "av1");
++	}
++	if (!decoder) return nullptr;
++	auto *ctx = avcodec_alloc_context3(decoder);
++	if (!ctx) return nullptr;
++	ctx->pkt_timebase = stream->time_base;
++	if (avcodec_parameters_to_context(ctx, stream->codecpar) < 0) {
++		avcodec_free_context(&ctx);
++		return nullptr;
++	}
++	if (hardware) {
++#ifdef _WIN32
++		const auto type = AV_HWDEVICE_TYPE_D3D11VA;
++#else
++		const auto type = AV_HWDEVICE_TYPE_VAAPI;
++#endif
++		if (av_hwdevice_ctx_create(&ctx->hw_device_ctx, type, nullptr, nullptr, 0) < 0) {
++			avcodec_free_context(&ctx);
++			return nullptr;
++		}
++		ctx->thread_count = 1;
++		ctx->get_format = select_surface;
++	}
++	if (avcodec_open2(ctx, decoder, nullptr) < 0) avcodec_free_context(&ctx);
++	return ctx;
++}
++
+ Error VideoDecoder::recreate_codec_context() {
+ 	if (video_stream == nullptr) {
+ 		return ERR_BUG;
+@@ -221,22 +294,8 @@ Error VideoDecoder::recreate_codec_context() {
+ 	if (video_codec_context != nullptr) {
+ 		avcodec_free_context(&video_codec_context);
+ 	}
+-	video_codec_context = avcodec_alloc_context3(decoder);
+-	video_codec_context->pkt_timebase = video_stream->time_base;
+-
+-	ERR_FAIL_COND_V_MSG(video_codec_context == nullptr, FAILED, vformat("Couldn't allocate codec context: %s", decoder->name));
+-
+-	int param_copy_result = avcodec_parameters_to_context(video_codec_context, &codec_params);
+-
+-	ERR_FAIL_COND_V_MSG(param_copy_result < 0, FAILED, vformat("Couldn't copy codec parameters from %s: %s", decoder->name, ffmpeg_get_error_message(param_copy_result)));
+-
+-	video_codec_context->thread_count = 0;
+-
+-	int open_codec_result = avcodec_open2(video_codec_context, decoder, nullptr);
+-	ERR_FAIL_COND_V_MSG(open_codec_result < 0, FAILED, vformat("Error trying to open %s codec: %s", decoder->name, ffmpeg_get_error_message(open_codec_result)));
+-
+-	print_line("Succesfully initialized video decoder:", decoder->long_name);
+-
++	video_codec_context = open_video(video_stream, decoder, true);
++	if (!video_codec_context) video_codec_context = open_video(video_stream, decoder, false);
+ 	ERR_FAIL_COND_V_MSG(video_codec_context == nullptr, ERR_CANT_CREATE, vformat("Error creating video codec context: Exhausted all available decoders for codec %s", avcodec_get_name(codec_params.codec_id)));
+ 
+ 	if (!audio_stream) {
+@@ -381,6 +440,15 @@ int VideoDecoder::_send_packet(AVCodecContext *p_codec_context, AVFrame *p_recei
+ 	{
+ 		ZoneNamedN(__avcodec_send_packet, "avcodec_send_packet", true);
+ 		send_packet_result = avcodec_send_packet(p_codec_context, p_packet);
++		if (p_codec_context == video_codec_context && p_packet && p_codec_context->hw_device_ctx &&
++				send_packet_result < 0 && send_packet_result != AVERROR(EAGAIN)) {
++			const AVCodec *sw = forced_video_codec ? forced_video_codec : avcodec_find_decoder(video_stream->codecpar->codec_id);
++			if (auto *fallback = open_video(video_stream, sw, false)) {
++				avcodec_free_context(&video_codec_context);
++				video_codec_context = p_codec_context = fallback;
++				send_packet_result = avcodec_send_packet(p_codec_context, p_packet);
++			}
++		}
+ 	}
+ 	// Note: EAGAIN can be returned if there's too many pending frames, which we have to read,
+ 	// otherwise we would get stuck in an infinite loop.
+@@ -426,12 +494,28 @@ void VideoDecoder::_read_decoded_frames(AVFrame *p_received_frame) {
+ 		if (frame->get_frame() == nullptr) {
+ 			continue;
+ 		}
+-		av_frame_move_ref(frame->get_frame(), p_received_frame);
++		if (p_received_frame->hw_frames_ctx) {
++			if (av_hwframe_transfer_data(frame->get_frame(), p_received_frame, 0) < 0) {
++				print_line("Hardware frame transfer failed. Retry with VRPLAYER_SOFTWARE_DECODE=1.");
++				continue;
++			}
++			if (!hw_decoding_allowed) {
++				print_line("Decoded hardware frame: ", av_hwdevice_get_type_name(
++						reinterpret_cast<AVHWDeviceContext *>(video_codec_context->hw_device_ctx->data)->type));
++				hw_decoding_allowed = true;
++			}
++		} else {
++			av_frame_move_ref(frame->get_frame(), p_received_frame);
++		}
+ 
+ 		last_decoded_frame_time.set(frame_time);
+ 
+ 		if (frame_format == FFmpegFrameFormat::YUV420P || frame_format == FFmpegFrameFormat::YUVA420P) {
+ 			// Special path for YUV images
++			if (frame->get_frame()->format != (frame_format == FFmpegFrameFormat::YUV420P ? AV_PIX_FMT_YUV420P : AV_PIX_FMT_YUVA420P)) {
++				frame = _ensure_frame_pixel_format(frame, (frame_format == FFmpegFrameFormat::YUV420P ? AV_PIX_FMT_YUV420P : AV_PIX_FMT_YUVA420P));
++				if (!frame.is_valid()) continue;
++			}
+ 			Ref<DecodedFrame> yuv_frame = _unwrap_yuv_frame(frame_time, frame, frame_format);
+ 			decoded_frames_mutex->lock();
+ 			if (!skip_current_outputs.is_set()) {
+@@ -740,7 +824,7 @@ String VideoDecoder::_codec_id_to_preferred_decoder_name(int p_codec_id) const {
+ 			return "hevc";
+ 		} break;
+ 		case AVCodecID::AV_CODEC_ID_AV1: {
+-			return "libaom-av1";
++			return "libdav1d";
+ 		} break;
+ 		default: {
+ 		} break;
+@@ -790,5 +874,6 @@
+ void VideoDecoder::return_frame(Ref<DecodedFrame> p_frame) {
++	if (p_frame->get_texture().is_null()) return;
+ 	available_textures_mutex->lock();
+ 	available_textures.push_back(p_frame->get_texture());
+ 	available_textures_mutex->unlock();
+ }
+diff --git a/video_decoder.h b/video_decoder.h
+index d02cabf..65fa455 100644
+--- a/video_decoder.h
++++ b/video_decoder.h
+@@ -42,7 +42,7 @@
+ #include <godot_cpp/classes/image_texture.hpp>
+ #include <godot_cpp/classes/mutex.hpp>
+ #include <godot_cpp/classes/os.hpp>
+-#include <godot_cpp/core/mutex_lock.hpp>
++#include <climits>
+ #include <godot_cpp/godot.hpp>
+ #include <godot_cpp/templates/list.hpp>
+ 
+@@ -203,6 +203,7 @@ public:
+ 	};
+ 	void seek(double p_time, bool p_wait = false);
+ 	void start_decoding();
++	String spatial_tags() const;
+ 	void return_frames(Vector<Ref<DecodedFrame>> p_frames);
+ 	void return_frame(Ref<DecodedFrame> p_frame);
+ 	Vector<Ref<DecodedFrame>> get_decoded_frames();

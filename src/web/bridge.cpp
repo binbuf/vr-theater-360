@@ -88,6 +88,13 @@ val settings_to_val(const PlayerSettings& settings, bool valid) {
     out.set("recents", string_array_to_val(settings.recents));
     out.set("favorite_folders", string_array_to_val(settings.favorite_folders));
     out.set("favorite_media", string_array_to_val(settings.favorite_media));
+    val profiles = val::object();
+    for (const auto& [path, profile] : settings.display_profiles) {
+        val values = val::object();
+        for (const auto& [key, value] : profile) values.set(key, value);
+        profiles.set(path, values);
+    }
+    out.set("display_profiles", profiles);
     return out;
 }
 
@@ -119,6 +126,16 @@ PlayerSettings val_to_settings(const val& dict) {
     }
     if (!dict["favorite_media"].isUndefined()) {
         settings.favorite_media = val_to_string_array(dict["favorite_media"]);
+    }
+    const val profiles = dict["display_profiles"];
+    if (!profiles.isUndefined() && !profiles.isNull()) {
+        const auto keys = [](const val& obj) {
+            return val_to_string_array(val::global("Object").call<val>("keys", obj));
+        };
+        for (const auto& path : keys(profiles)) {
+            const val values = profiles[path];
+            for (const auto& key : keys(values)) settings.display_profiles[path][key] = values[key].as<double>();
+        }
     }
     return settings;
 }
@@ -285,11 +302,18 @@ private:
     HomeCore core_;
 };
 
-val media_detect_format(const std::string& name, const val& sample, int w, int h) {
+std::string media_photo_tags(const val& header) {
+    const auto bytes = convertJSArrayToNumberVector<std::uint8_t>(header);
+    return photo_tags(bytes);
+}
+
+val media_detect_format(const std::string& name, const val& sample, int w, int h, const std::string& tags) {
     const auto pixels = convertJSArrayToNumberVector<std::uint8_t>(sample);
-    const auto format = detect_format(name, pixels, w, h);
+    const auto format = detect_format(name, pixels, w, h, tags);
     val out = val::object();
     out.set("projection", format.projection);
+    out.set("fov", format.fov);
+    out.set("cube_layout", format.cube_layout);
     out.set("layout", format.layout);
     out.set("stereo", format.stereo);
     out.set("complete_hints", format.complete_hints);
@@ -304,6 +328,7 @@ val media_capabilities(const std::string& preset) {
     val out = val::object();
     out.set("video_exts", string_array_to_val(caps.video_exts));
     out.set("image_exts", string_array_to_val(caps.image_exts));
+    out.set("camera_exts", string_array_to_val(caps.camera_exts));
     return out;
 }
 
@@ -406,6 +431,7 @@ EMSCRIPTEN_BINDINGS(vrplayer_core) {
         .function("snapshot", &HomeBridge::snapshot)
         .function("drain_commands", &HomeBridge::drain_commands);
 
+    function("mediaPhotoTags", &media_photo_tags);
     function("mediaDetectFormat", &media_detect_format);
     function("mediaCapabilities", &media_capabilities);
     function("mediaFilterEntries", &media_filter_entries);

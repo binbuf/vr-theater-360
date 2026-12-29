@@ -1,0 +1,330 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <numbers>
+
+namespace vrplayer::camera {
+
+// Camera coordinates are right, down, forward. Output rows run north to south.
+struct Ray {
+    double x, y, z;
+    Ray unit() const {
+        const double length = std::sqrt(x*x + y*y + z*z);
+        return length > 1e-6 ? Ray{x/length, y/length, z/length} : Ray{0, 1, 0};
+    }
+    Ray cross(Ray b) const { return {y*b.z - z*b.y, z*b.x - x*b.z, x*b.y - y*b.x}; }
+};
+
+struct Horizon {
+    Ray down, right, forward;
+    explicit Horizon(Ray gravity) : down(gravity.unit()), right(std::abs(down.z) > 0.999999 ?
+        Ray{1, 0, 0} : down.cross({0, 0, 1}).unit()),
+                                    forward(right.cross(down)) {}
+    Ray rotate(Ray d) const {
+        return {right.x*d.x + down.x*d.y + forward.x*d.z,
+                right.y*d.x + down.y*d.y + forward.y*d.z,
+                right.z*d.x + down.z*d.y + forward.z*d.z};
+    }
+};
+
+struct Pixel {
+    double x, y;
+    int track;
+};
+
+struct Footprint {
+    Pixel first, second;
+    double blend;
+    double luma = 0;
+};
+
+// Per-row half-disparity in lens direction cosines or MAX tile pixels.
+// Linear interpolation closes the lens ring, but never crosses MAX tiles.
+struct Seam {
+    static constexpr int rows = 384;
+    static constexpr int tile_rows = rows / 4;
+    static constexpr double pitch = 0.0025;
+    static constexpr double feather = 0.003;
+    static constexpr double arc = std::numbers::pi/rows;
+    std::array<float, rows> offset{}, tangent{}, bias{};
+    static double at(const std::array<float,rows>& values, double row, int base, int count, bool wrap) {
+        const int i = int(row);
+        const int j = i+1 < count ? i+1 : wrap ? 0 : i;
+        return std::lerp(values[base+i], values[base+j], row-i);
+    }
+    static double ring(Ray ray) {
+        double turn = std::atan2(ray.y,ray.x)/(2*std::numbers::pi);
+        if (turn < 0) turn += 1;
+        return std::fmod(turn*rows,double(rows));
+    }
+    Ray aligned(Ray ray, int track, double row) const {
+        const int i = int(row);
+        const double weight = (track ? -1 : 1)*(1-smooth(std::abs(ray.z)/0.16));
+        const double angle = weight*std::lerp(tangent[i],tangent[(i+1)%rows],row-i);
+        const auto r = shift(ray,weight*at(offset,row,0,rows,true));
+        const double c = std::cos(angle), s = std::sin(angle);
+        return {c*r.x-s*r.y,s*r.x+c*r.y,r.z};
+    }
+    static double smooth(double t) {
+        t = std::clamp(t,0.0,1.0);
+        return t*t*(3-2*t);
+    }
+    static Ray shift(Ray ray, double delta) {
+        const double z = ray.z + delta;
+        const double scale = std::sqrt((1-z*z)/(1-ray.z*ray.z));
+        return {ray.x*scale,ray.y*scale,z};
+    }
+};
+// Match opposite radial profiles. The lens baseline is parallel to the
+// optical axis, so parallax near the equator is primarily along z.
+class SeamMatcher {
+    static constexpr int radius = 12, states = 2*radius+1, window = 4;
+    static constexpr int extent = radius+window;
+    using Costs = std::array<float,states>;
+    std::array<Costs,Seam::rows> costs{};
+    std::array<std::array<unsigned char,states>,Seam::rows> previous{};
+    using Profile = std::array<float,2*extent+1>;
+    std::array<Profile,Seam::rows*2> front, rear;
+    Seam history;
+    bool valid = false;
+
+    // Penalize changes along the join. Restrict adjacent rows to two
+    // disparity steps to keep an isolated occlusion from tearing the image.
+    int solve(int base, int count, int anchor = -1, int penalty = 3) {
+        Costs last = costs[base];
+        if (anchor >= 0)
+            for (int k=0; k<states; ++k) if (k != anchor) last[k] = 1e8f;
+        for (int row=base+1; row<base+count; ++row) {
+            Costs next;
+            for (int k=0; k<states; ++k) {
+                int best = k;
+                float cost = last[k];
+                for (int j=std::max(0,k-2); j<=std::min(states-1,k+2); ++j) {
+                    const float candidate = last[j]+float(penalty*(k-j)*(k-j));
+                    if (candidate < cost) { cost = candidate; best = j; }
+                }
+                previous[row][k] = static_cast<unsigned char>(best);
+                next[k] = cost + costs[row][k];
+            }
+            last = next;
+        }
+        if (anchor >= 0)
+            for (int k=0; k<states; ++k)
+                last[k] += std::abs(k-anchor)>2 ? 1e8f : float(penalty*(k-anchor)*(k-anchor));
+        return int(std::min_element(last.begin(),last.end())-last.begin());
+    }
+public:
+    void reset() { valid = false; }
+    template<class Profiles>
+    const Seam& match(bool max_layout, bool tangential, Profiles profiles) {
+        const float unit = max_layout ? 2.0f : float(Seam::pitch);
+        const int samples = tangential ? Seam::rows*2 : Seam::rows;
+        for (int i=0; i<samples; ++i) profiles(i,front[i],rear[i]);
+        // Estimate small tangential errors separately. Search half-row
+        // increments around the closed ring, with the radial offset free.
+        std::array<int,Seam::rows> arc_steps{};
+        if (tangential) {
+            for (int row=0; row<Seam::rows; ++row) {
+                costs[row].fill(1e6f);
+                for (int t=-2; t<=2; ++t) {
+                    const auto& left = front[(2*row+t+samples)%samples];
+                    const auto& right = rear[(2*row-t+samples)%samples];
+                    float best = 1e6f;
+                    for (int k=0; k<states; k+=2) {
+                        float cost = 0;
+                        for (int n=0; n<=2*window; ++n)
+                            cost += std::min(48.0f,std::abs(left[n+k]-right[n+2*radius-k]));
+                        best = std::min(best,cost/(2*window+1)+0.18f*std::abs(float(k-radius)));
+                    }
+                    costs[row][radius+t] = best+0.75f*std::abs(float(t));
+                    if (valid) costs[row][radius+t] +=
+                        std::abs(float(t)-history.tangent[row]/float(Seam::arc));
+                }
+            }
+            int k = solve(0,Seam::rows,-1,24);
+            for (int i=Seam::rows-1; i>0; --i) k = previous[i][k];
+            k = solve(0,Seam::rows,k,24);
+            for (int i=Seam::rows-1; i>=0; --i) {
+                arc_steps[i] = k-radius;
+                const float angle = float(arc_steps[i]*Seam::arc);
+                history.tangent[i] = valid ? std::lerp(history.tangent[i],angle,0.45f) : angle;
+                k = previous[i][k];
+            }
+        }
+        for (int row=0; row<Seam::rows; ++row) {
+            const auto& left = front[!tangential ? row : (2*row+arc_steps[row]+samples)%samples];
+            const auto& right = rear[!tangential ? row : (2*row-arc_steps[row]+samples)%samples];
+            for (int k=0; k<states; ++k) {
+                float cost = 0;
+                for (int n=0; n<=2*window; ++n)
+                    cost += std::min(48.0f,std::abs(left[n+k]-right[n+2*radius-k]));
+                const float shift = float(k-radius);
+                costs[row][k] = cost/(2*window+1) + 0.18f*std::abs(shift);
+                if (valid) costs[row][k] += std::min(4.0f,std::abs(history.offset[row]/unit-shift));
+            }
+        }
+        const int count = max_layout ? Seam::tile_rows : Seam::rows;
+        for (int base=0; base<Seam::rows; base+=count) {
+            int k = solve(base,count);
+            if (!max_layout) {
+                for (int i=count-1; i>0; --i) k = previous[i][k];
+                k = solve(base,count,k);
+            }
+            for (int i=base+count-1; i>=base; --i) {
+                const float shift = unit*(k-radius);
+                history.offset[i] = valid ? std::lerp(history.offset[i],shift,0.45f) : shift;
+                k = previous[i][k];
+            }
+        }
+        // Smooth the field before warping. Row-to-row jitter bends straight
+        // lines and a noisy estimate of exposure would cause flicker.
+        const Seam raw = history;
+        std::array<float,Seam::rows> differences{};
+        for (int row=0; row<Seam::rows; ++row) {
+            const int k = int(std::round(raw.offset[row]/unit));
+            const auto& left = front[!tangential ? row : (2*row+arc_steps[row]+samples)%samples];
+            const auto& right = rear[!tangential ? row : (2*row-arc_steps[row]+samples)%samples];
+            for (int n=extent-window; n<=extent+window; ++n)
+                differences[row] += std::clamp(right[n-k]-left[n+k],-12.0f,12.0f)/(2*window+1);
+        }
+        for (int row=0; row<Seam::rows; ++row) {
+            float bias = 0, radial = 0, arc = 0;
+            for (int i=-5; i<=5; ++i) {
+                const int index = max_layout ? row/count*count+std::clamp(row%count+i,0,count-1)
+                                             : (row+i+count)%count;
+                const float weight = float(6-std::abs(i))/36;
+                radial += weight*raw.offset[index];
+                arc += weight*raw.tangent[index];
+                bias += weight*differences[index];
+            }
+            history.offset[row] = std::clamp(radial,-radius*unit,radius*unit);
+            history.tangent[row] = arc;
+            history.bias[row] = valid ? std::lerp(history.bias[row],bias,0.25f) : bias;
+        }
+        valid = true;
+        return history;
+    }
+};
+struct Quaternion {
+    double x, y, z, w;
+
+    Ray rotate(Ray r) const {
+        const Ray axis{x,y,z};
+        const Ray a = axis.cross(r);
+        const Ray b = axis.cross(a);
+        return {r.x+2*(w*a.x+b.x), r.y+2*(w*a.y+b.y), r.z+2*(w*a.z+b.z)};
+    }
+};
+
+// Original Osmo 360. The body axes are down, left, front. The recorded
+// 1920 px lens image is half the resolution of the calibration plane.
+struct OsmoLens {
+    double fx, fy, cx, cy;
+    std::array<double,4> k;
+    Quaternion body_to_lens;
+
+    Pixel project(Ray ray, int track) const {
+        const Ray d = body_to_lens.rotate({ray.y, -ray.x, ray.z});
+        const double r = std::sqrt(d.x*d.x + d.y*d.y);
+        const double theta = std::atan2(r, d.z);
+        const double t = theta*theta;
+        double radius = theta*(1+t*(k[0]+t*(k[1]+t*(k[2]+t*k[3]))));
+        // The factory polynomial folds near the seam. Blend into a quintic
+        // fit to osv2pano's measured 50–95 degree rim data (MIT).
+        const double degrees = theta*180/std::numbers::pi;
+        if (degrees > 55) {
+            const double a = (degrees-75)/25;
+            const double rim = 1.41936423+a*(0.50767219-a*(0.03204470+a*(0.05193196+
+                               a*(0.02653228+a*0.00621566))));
+            radius += std::min(1.0, (degrees-55)/10)*(rim-radius);
+        }
+        const double scale = r > 1e-10 ? radius/r : 1;
+        return {(cx+fx*d.x*scale)*0.5-0.5, (cy+fy*d.y*scale)*0.5-0.5, track};
+    }
+};
+
+// MAX H19 5.6K. Each side tile repeats its central 64 columns at the
+// lens join. Sample both copies within the overlap, never the next face.
+inline Footprint max_eac(Ray ray, const Seam& seam = {}) {
+    const double ax = std::abs(ray.x), ay = std::abs(ray.y), az = std::abs(ray.z);
+    int track = 0;
+    int face = 1;
+    double u, v;
+    if (az >= ax && az >= ay) {
+        track = ray.z < 0;
+        u = (track ? -ray.y : ray.x) / az;
+        v = (track ? -ray.x : ray.y) / az;
+    } else if (ax >= ay) {
+        face = ray.x > 0 ? 2 : 0;
+        u = (face == 2 ? -ray.z : ray.z) / ax;
+        v = ray.y / ax;
+    } else {
+        track = 1;
+        face = ray.y > 0 ? 0 : 2;
+        u = (face == 2 ? ray.z : -ray.z) / ay;
+        v = -ray.x / ay;
+    }
+    const auto eac = [](double q) { return 0.5 + 2 * std::atan(q) / std::numbers::pi; };
+    const double y = std::clamp(1344 * eac(v) - 0.5, 0.0, 1343.0);
+    if (face == 1) return {{1376 + std::clamp(1344 * eac(u) - 0.5, 0.0, 1343.0), y, track}, {}, 0};
+    const double x = std::clamp(1312 * eac(u) - 0.5, 0.0, 1311.0);
+    const double start = face == 2 ? 2720 : 0;
+    const double d = x-655.5;
+    const int tile = 2*track + (face == 2);
+    const double row = y*(Seam::tile_rows-1)/1343;
+    const double weight = 1-Seam::smooth(std::abs(d)/128);
+    const double shift = Seam::at(seam.offset,row,tile*Seam::tile_rows,Seam::tile_rows,false)*weight;
+    const double bias = Seam::at(seam.bias,row,tile*Seam::tile_rows,Seam::tile_rows,false)*weight/2;
+    const Pixel left{start+x+shift,y,track}, right{start+x+64-shift,y,track};
+    if (d <= -3) return {left,{},0,bias};
+    if (d >= 3) return {right,{},0,-bias};
+    const double blend = Seam::smooth(0.5+d/6);
+    return {left,right,blend,bias*(1-2*blend)};
+}
+
+// X4 v3 unified camera model. Calibration pixels refer to a 16000x6000
+// canvas containing two sensor windows. The recorded squares are centered.
+struct Lens {
+    std::array<double, 19> p{};
+    double sy, cy, sp, cp, sr, cr;
+    void orient() {
+        constexpr double degree = std::numbers::pi / 180;
+        sy = std::sin(p[5]*degree); cy = std::cos(p[5]*degree);
+        sp = std::sin(p[6]*degree); cp = std::cos(p[6]*degree);
+        sr = std::sin((180-p[7])*degree); cr = std::cos((180-p[7])*degree);
+    }
+
+    Pixel project(Ray ray, int track) const {
+        const double a = cy*ray.y + sy*ray.z;
+        const double b = -sy*ray.y + cy*ray.z;
+        const double c = (-cp*ray.x - sp*b) * (track ? -1 : 1);
+        const double z = (-sp*ray.x + cp*b) * (track ? -1 : 1);
+        const double x = (cr*a - sr*c) / (z + p[0]);
+        const double y = (sr*a + cr*c) / (z + p[0]);
+        const double r2 = x*x + y*y;
+        const double k = 1 + r2*(p[11] + r2*(p[12] + r2*p[13]));
+        const double u = x*k + 2*p[14]*x*y + p[15]*(r2 + 2*x*x);
+        const double v = y*k + 2*p[15]*x*y + p[14]*(r2 + 2*y*y);
+        constexpr double scale = 3840.0 / 5632;
+        return {1919.5 + scale*(p[1]*u + p[3] - 4000 - track*8000),
+                1919.5 + scale*(p[2]*v + p[4] - 3000), track};
+    }
+};
+
+template<class Model>
+inline Footprint dual_lens(Ray ray, const std::array<Model, 2>& lenses, const Seam& seam) {
+    const int track = ray.z < 0;
+    if (std::abs(ray.z) >= 0.16) return {lenses[track].project(ray, track), {}, 0};
+    const double row = Seam::ring(ray);
+    const double blend = Seam::smooth(0.5-ray.z/(2*Seam::feather));
+    const double bias = Seam::at(seam.bias,row,0,Seam::rows,true)*
+        (1-Seam::smooth(std::abs(ray.z)/0.16))*(0.5-blend);
+    if (std::abs(ray.z) >= Seam::feather)
+        return {lenses[track].project(seam.aligned(ray,track,row),track),{},0,bias};
+    return {lenses[0].project(seam.aligned(ray,0,row),0), lenses[1].project(seam.aligned(ray,1,row),1),
+            blend,bias};
+}
+
+}  // namespace vrplayer::camera

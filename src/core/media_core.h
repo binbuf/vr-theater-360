@@ -11,12 +11,15 @@ enum class MediaType : int {
     Other = 0,
     Video = 1,
     Image = 2,
+    Camera = 3,
 };
 
 // Numeric values match VideoNode.SURFACES and STEREO_LAYOUT.
 struct DisplayFormat {
     int projection = 0;
     int layout = 0;
+    int fov = 180;
+    int cube_layout = 0;
     bool stereo = false;
     bool informative = false;
     bool swap = false;
@@ -26,11 +29,14 @@ struct DisplayFormat {
 
 // Empty pixels request filename hints only. Pixel inputs are bounded L8 samples.
 DisplayFormat detect_format(const std::string& name, std::span<const std::uint8_t> pixels,
-                            int width, int height);
+                            int width, int height, const std::string& metadata = {});
+std::string photo_tags(std::span<const std::uint8_t> header);
 
 struct MediaCapabilities {
     std::vector<std::string> video_exts;
     std::vector<std::string> image_exts;
+    std::vector<std::string> camera_exts;
+    bool direct_camera = false;
 };
 
 struct MediaEntry {

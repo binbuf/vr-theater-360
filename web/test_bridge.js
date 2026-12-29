@@ -113,7 +113,10 @@ const assert = require("assert");
   ];
   const call = (method, ...args) => JSON.parse(bridge.mediaCall(method, JSON.stringify(args)));
   assert.deepStrictEqual(call("detect_format", "trip_360_TB.ogv", "", 0, 0),
-    {projection:2, layout:1, stereo:true, informative:true, swap:false, complete_hints:true, half_resolution:false});
+    {projection:2, fov:180, cube_layout:0, layout:1, stereo:true, informative:true, swap:false, complete_hints:true, half_resolution:false});
+  assert.strictEqual(call("detect_format", "day.mp4", "", 0, 0, "_360_BT").swap, true);
+  assert.strictEqual(call("detect_format", "clip_fisheye210_3DH.mp4", "", 0, 0).fov, 210);
+  assert.strictEqual(call("photo_tags", Buffer.from('GPano:ProjectionType="equirectangular"').toString("base64")), "_360");
   const caps = call("get_capabilities", "theora_only");
   assert.deepStrictEqual(caps.video_exts, ["ogv"]);
   assert.strictEqual(call("classify_path", "clip.OGV", "theora_only"), 1);
@@ -134,6 +137,7 @@ const assert = require("assert");
   settings.recents = ["/m/a.mp4", "/m/b c.mp4"];
   settings.favorite_folders = ["//nas/films"];
   settings.favorite_media = ["/m/a.mp4"];
+  settings.display_profiles = {"/m/a.mp4": {projection:4, fov:210, lens:-0.1}};
   const encoded = JSON.parse(bridge.mediaCall("serialize_settings", JSON.stringify([settings])));
   const decoded = JSON.parse(bridge.mediaCall("parse_settings", JSON.stringify([encoded])));
   assert.strictEqual(decoded.valid, true);
@@ -142,6 +146,7 @@ const assert = require("assert");
   assert.deepStrictEqual(decoded.recents, ["/m/a.mp4", "/m/b c.mp4"]);
   assert.deepStrictEqual(decoded.favorite_folders, settings.favorite_folders);
   assert.deepStrictEqual(decoded.favorite_media, settings.favorite_media);
+  assert.deepStrictEqual(decoded.display_profiles, settings.display_profiles);
 
   console.log("WASM core bridge test passed");
 })().catch((error) => {

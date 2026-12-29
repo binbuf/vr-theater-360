@@ -69,6 +69,13 @@ Dictionary settings_to_dict(const vrplayer::PlayerSettings& settings, bool valid
     out["recents"] = to_packed(settings.recents);
     out["favorite_folders"] = to_packed(settings.favorite_folders);
     out["favorite_media"] = to_packed(settings.favorite_media);
+    Dictionary profiles;
+    for (const auto& [path, profile] : settings.display_profiles) {
+        Dictionary values;
+        for (const auto& [key, value] : profile) values[String::utf8(key.c_str())] = value;
+        profiles[String::utf8(path.c_str())] = values;
+    }
+    out["display_profiles"] = profiles;
     return out;
 }
 
@@ -100,6 +107,17 @@ vrplayer::PlayerSettings settings_from_dict(const Dictionary& dict) {
     }
     if (dict.has("favorite_media")) {
         settings.favorite_media = to_std_list(PackedStringArray(dict["favorite_media"]));
+    }
+    if (dict.has("display_profiles")) {
+        const Dictionary profiles = dict["display_profiles"];
+        const Array paths = profiles.keys();
+        for (int i = 0; i < paths.size(); ++i) {
+            const Dictionary values = profiles[paths[i]];
+            const Array keys = values.keys();
+            auto& profile = settings.display_profiles[to_std(String(paths[i]))];
+            for (int k = 0; k < keys.size(); ++k)
+                profile[to_std(String(keys[k]))] = static_cast<double>(values[keys[k]]);
+        }
     }
     return settings;
 }
@@ -388,11 +406,17 @@ Array VRHomeCore::drain_commands() {
     return out;
 }
 
-Dictionary VRMediaCore::detect_format(const String& name, const PackedByteArray& sample, int w, int h) const {
+String VRMediaCore::photo_tags(const PackedByteArray& header) const {
+    return String::utf8(vrplayer::photo_tags({header.ptr(), static_cast<std::size_t>(header.size())}).c_str());
+}
+
+Dictionary VRMediaCore::detect_format(const String& name, const PackedByteArray& sample, int w, int h, const String& metadata) const {
     const auto format = vrplayer::detect_format(to_std(name),
-        {sample.ptr(), static_cast<std::size_t>(sample.size())}, w, h);
+        {sample.ptr(), static_cast<std::size_t>(sample.size())}, w, h, to_std(metadata));
     Dictionary out;
     out["projection"] = format.projection;
+    out["fov"] = format.fov;
+    out["cube_layout"] = format.cube_layout;
     out["layout"] = format.layout;
     out["stereo"] = format.stereo;
     out["complete_hints"] = format.complete_hints;
@@ -404,7 +428,8 @@ Dictionary VRMediaCore::detect_format(const String& name, const PackedByteArray&
 
 void VRMediaCore::_bind_methods() {
     ClassDB::bind_method(D_METHOD("desktop_locations"), &VRMediaCore::desktop_locations);
-    ClassDB::bind_method(D_METHOD("detect_format", "name", "sample", "w", "h"), &VRMediaCore::detect_format);
+    ClassDB::bind_method(D_METHOD("detect_format", "name", "sample", "w", "h", "metadata"), &VRMediaCore::detect_format, DEFVAL(String()));
+    ClassDB::bind_method(D_METHOD("photo_tags", "header"), &VRMediaCore::photo_tags);
     ClassDB::bind_method(D_METHOD("get_capabilities", "preset"), &VRMediaCore::get_capabilities);
     ClassDB::bind_method(D_METHOD("filter_entries", "entries", "preset", "include_hidden"),
                          &VRMediaCore::filter_entries, DEFVAL(false));
@@ -432,6 +457,7 @@ Dictionary VRMediaCore::get_capabilities(const String& preset) const {
     Dictionary out;
     out["video_exts"] = to_packed(caps.video_exts);
     out["image_exts"] = to_packed(caps.image_exts);
+    out["camera_exts"] = to_packed(caps.camera_exts);
     return out;
 }
 

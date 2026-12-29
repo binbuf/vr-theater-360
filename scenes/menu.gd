@@ -20,7 +20,7 @@ const ROOM_ICONS: Array[Texture2D] = [
 	preload("res://assets/home/living.svg"),
 	preload("res://assets/home/patio.svg"),
 ]
-const PROJECTION_LABELS: Array[String] = ["Flat", "180°", "360°", "360° EAC"]
+const PROJECTION_LABELS: Array[String] = ["Flat", "180°", "360°", "360° EAC", "Fisheye", "Dual fisheye", "Cubemap"]
 const STEREO_LABELS: Array[String] = ["Mono", "SBS", "TB"]
 const TAB_LABELS: Array[String] = ["Playback", "Home", "Display", "Audio", "Files"]
 
@@ -56,6 +56,20 @@ var _seat_buttons: Array[Button] = []
 var _home_status: Label
 # Display
 var _auto_button: Button
+var _remember: Button
+var _forget: Button
+var _adjust: Button
+var _basic_rows: Array[Control] = []
+var _fine_rows: Array[Control] = []
+var _values: Dictionary[String, Button] = {}
+var _steppers: Dictionary[String, HBoxContainer] = {}
+var _step_buttons: Dictionary[String, Array] = {}
+const OPTIONS: Dictionary = {
+	"aspect": ["Auto", "4∶3", "16∶9", "2.35∶1", "1∶1", "2∶1"],
+	"half_resolution": ["Full", "Half"],
+	"cube_layout": ["3 × 2", "6 × 1", "1 × 6", "4 × 3 cross", "3 × 4 cross"],
+	"lens_model": ["Equidistant", "Equisolid"]
+}
 var _projection_buttons: Array[Button] = []
 var _stereo_buttons: Array[Button] = []
 var _swap_button: Button
@@ -82,6 +96,16 @@ var _elapsed_label: Label
 var _duration_label: Label
 var _hint_label: Label
 # Files
+const CameraImport := preload("res://scenes/camera_import.gd")
+var _camera_import: CameraImport
+var _browser_row: HBoxContainer
+var _camera_available: bool = false
+var _camera_request: String = ""
+var _export_camera: Button
+var _level_camera: Button
+var _choose_destination: Button
+var _cancel_destination: Button
+var _choosing_destination: bool = false
 const BrowserScan := preload("res://scripts/core/browser_scan.gd")
 var _location_box: VBoxContainer
 var _scans: Array[BrowserScan] = []
@@ -134,6 +158,7 @@ func bind(video: VideoNode, home: Node = null) -> void:
 		_initialized = true
 		_load_settings()
 		video_node.media_loaded.connect(_record_history)
+		video_node.camera_opened.connect(_on_camera_opened)
 
 
 func _style(bg: Color, radius: int = 16, border: Color = Color(1, 1, 1, 0.08)) -> StyleBoxFlat:
@@ -283,6 +308,76 @@ func _page() -> VBoxContainer:
 	return page
 
 
+func _display_row(page: VBoxContainer, fine: bool) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	page.add_child(row)
+	if fine:
+		_fine_rows.append(row)
+		row.hide()
+	else:
+		_basic_rows.append(row)
+	return row
+
+
+func _choice(row: HBoxContainer, key: String, width: float) -> void:
+	var button := _button("", Vector2(width, 72))
+	_values[key] = button
+	row.add_child(button)
+	button.pressed.connect(func() -> void:
+		if video_node:
+			video_node.set_tuning(key, (int(video_node.get_tuning(key)) + 1) % OPTIONS[key].size())
+	)
+
+
+func _stepper(row: HBoxContainer, key: String, title: String, step: float, limit: float) -> void:
+	var box := HBoxContainer.new()
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(box)
+	_steppers[key] = box
+	box.add_child(_label(title, 25, MUTED))
+	var minus := _button("−")
+	var plus := _button("+")
+	var value := _button("", Vector2(104, 72))
+	value.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_values[key] = value
+	_step_buttons[key] = [minus, value, plus]
+	box.add_child(minus)
+	box.add_child(value)
+	box.add_child(plus)
+	var lower: float = 90.0 if key == "fov" else -limit
+	minus.pressed.connect(_step_tuning.bind(key, -step, lower, limit))
+	plus.pressed.connect(_step_tuning.bind(key, step, lower, limit))
+	value.pressed.connect(func() -> void:
+		if video_node:
+			video_node.set_tuning(key, float(VideoNode.DEFAULT_TUNING[key]))
+	)
+
+
+func _step_tuning(key: String, step: float, lower: float, upper: float) -> void:
+	if video_node:
+		video_node.set_tuning(key, clampf(video_node.get_tuning(key) + step, lower, upper))
+
+
+func _toggle_adjustments() -> void:
+	for row: Control in _basic_rows:
+		row.visible = not _adjust.button_pressed
+	for row: Control in _fine_rows:
+		row.visible = _adjust.button_pressed
+	_adjust.text = "Back to format" if _adjust.button_pressed else "Lens & alignment"
+
+
+func _remember_display() -> void:
+	video_node.remember_display()
+	_save_settings()
+
+
+func _forget_display() -> void:
+	video_node.display_profiles.erase(video_node.current_path)
+	_save_settings()
+	video_node.rerun_auto_detect()
+
+
 func _build_pages(parent: VBoxContainer) -> void:
 	var content_panel := PanelContainer.new()
 	content_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -361,24 +456,33 @@ func _build_pages(parent: VBoxContainer) -> void:
 	_auto_button = _button("Auto-detect format", Vector2(280, 72))
 	_auto_button.pressed.connect(_on_auto_pressed)
 	auto_row.add_child(_auto_button)
-	var auto_note := _label("Manual changes stop auto-detect for this item.", 24, MUTED)
-	auto_row.add_child(auto_note)
-	var projection_row := HBoxContainer.new()
-	projection_row.add_theme_constant_override("separation", 10)
-	display.add_child(projection_row)
-	projection_row.add_child(_label("Projection", 26, MUTED))
+	_remember = _button("Save for file", Vector2(218, 72))
+	_remember.pressed.connect(_remember_display)
+	auto_row.add_child(_remember)
+	_forget = _button("Forget", Vector2(144, 72))
+	_forget.pressed.connect(_forget_display)
+	auto_row.add_child(_forget)
+	_adjust = _button("Lens & alignment", Vector2(288, 72), true)
+	_adjust.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_adjust.pressed.connect(_toggle_adjustments)
+	auto_row.add_child(_adjust)
+	_level_camera = _button("Level horizon", Vector2(260, 72), true)
+	_level_camera.toggled.connect(func(enabled: bool) -> void:
+		if video_node:
+			video_node.set_level_horizon(enabled))
+	auto_row.add_child(_level_camera)
+	_level_camera.hide()
+	var projection_row := _display_row(display, false)
 	var proj_group := ButtonGroup.new()
 	for i in PROJECTION_LABELS.size():
-		var button := _button(PROJECTION_LABELS[i], Vector2(128, 72), true)
+		var button := _button(PROJECTION_LABELS[i], Vector2(80, 72), true)
+		button.add_theme_font_size_override("font_size", 25)
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		button.button_group = proj_group
 		button.pressed.connect(_on_projection_pressed.bind(i))
 		projection_row.add_child(button)
 		_projection_buttons.append(button)
-	var stereo_row := HBoxContainer.new()
-	stereo_row.add_theme_constant_override("separation", 10)
-	display.add_child(stereo_row)
-	stereo_row.add_child(_label("Stereo", 26, MUTED))
+	var stereo_row := _display_row(display, false)
 	var stereo_group := ButtonGroup.new()
 	for i in STEREO_LABELS.size():
 		var button := _button(STEREO_LABELS[i], Vector2(128, 72), true)
@@ -390,9 +494,10 @@ func _build_pages(parent: VBoxContainer) -> void:
 	_swap_button = _button("Swap eyes", Vector2(200, 72), true)
 	_swap_button.pressed.connect(_on_swap_pressed)
 	stereo_row.add_child(_swap_button)
-	var zoom_row := HBoxContainer.new()
-	zoom_row.add_theme_constant_override("separation", 10)
-	display.add_child(zoom_row)
+	_choice(stereo_row, "half_resolution", 132)
+	_choice(stereo_row, "aspect", 212)
+	_choice(stereo_row, "cube_layout", 280)
+	var zoom_row := _display_row(display, false)
 	_zoom_out_button = _button("− Zoom", Vector2(160, 72))
 	_zoom_out_button.pressed.connect(func() -> void: if video_node: video_node.zoom_out())
 	zoom_row.add_child(_zoom_out_button)
@@ -409,9 +514,17 @@ func _build_pages(parent: VBoxContainer) -> void:
 	_recenter_view_button = _button("Recenter View", Vector2(220, 72))
 	_recenter_view_button.pressed.connect(func() -> void: if video_node: video_node.recenter_view())
 	zoom_row.add_child(_recenter_view_button)
-	var display_spacer := Control.new()
-	display_spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	display.add_child(display_spacer)
+	_stepper(zoom_row, "fov", "FOV", 5.0, 360.0)
+	var optics := _display_row(display, true)
+	_choice(optics, "lens_model", 230)
+	_stepper(optics, "lens", "Radial correction", 0.025, 0.5)
+	optics.add_child(_label("Tap a value to reset", 23, MUTED))
+	var center := _display_row(display, true)
+	_stepper(center, "offset_x", "Center X", 0.005, 0.25)
+	_stepper(center, "offset_y", "Center Y", 0.005, 0.25)
+	var alignment := _display_row(display, true)
+	_stepper(alignment, "convergence", "Eye shift X", 0.001, 0.1)
+	_stepper(alignment, "vertical", "Eye shift Y", 0.001, 0.1)
 
 	# Audio page.
 	var audio := _page()
@@ -461,6 +574,16 @@ func _build_files_page(page: VBoxContainer) -> void:
 	row.add_theme_constant_override("separation", 14)
 	row.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	page.add_child(row)
+
+	_browser_row = row
+	_camera_available = CameraImport.executable() != ""
+	if _camera_available:
+		_camera_import = CameraImport.new()
+		page.add_child(_camera_import)
+		_camera_import.hide()
+		_camera_import.dismissed.connect(_close_import)
+		_camera_import.choose_folder.connect(_choose_import_folder)
+		_camera_import.open_output.connect(_play_import)
 
 	var side_scroll := ScrollContainer.new()
 	side_scroll.custom_minimum_size = Vector2(292, 0)
@@ -546,7 +669,21 @@ func _build_files_page(page: VBoxContainer) -> void:
 	_open_button = _button("Open", Vector2(140, 72))
 	_open_button.disabled = true
 	_open_button.pressed.connect(_on_open_pressed)
+	_export_camera = _button("Export to MP4", Vector2(200, 72))
+	_export_camera.add_theme_font_size_override("font_size", 24)
+	_export_camera.pressed.connect(_on_export_pressed)
+	action_row.add_child(_export_camera)
+	_export_camera.hide()
 	action_row.add_child(_open_button)
+	if _camera_available:
+		_choose_destination = _button("Save here", Vector2(170, 72))
+		_cancel_destination = _button("Cancel", Vector2(140, 72))
+		action_row.add_child(_choose_destination)
+		action_row.add_child(_cancel_destination)
+		_choose_destination.hide()
+		_cancel_destination.hide()
+		_choose_destination.pressed.connect(_finish_import_folder.bind(true))
+		_cancel_destination.pressed.connect(_finish_import_folder.bind(false))
 	_browser_error = _label("", 24, DANGER)
 	_browser_error.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	main.add_child(_browser_error)
@@ -741,6 +878,7 @@ func _load_settings() -> void:
 	_favorite_media = PackedStringArray(settings.get("favorite_media", PackedStringArray()))
 	_last_folder = str(settings.get("last_folder", ""))
 	if video_node != null:
+		video_node.display_profiles = settings.get("display_profiles", {})
 		video_node.is_loop = bool(settings.get("loop", true))
 		video_node.set_loop(video_node.is_loop)
 		video_node.set_volume_percent(float(settings.get("volume_percent", 100.0)))
@@ -765,6 +903,7 @@ func _save_settings() -> void:
 	settings["recents"] = _recents
 	settings["favorite_folders"] = _favorite_folders
 	settings["favorite_media"] = _favorite_media
+	settings["display_profiles"] = video_node.display_profiles
 	var file := FileAccess.open(settings_path, FileAccess.WRITE)
 	if file != null:
 		file.store_string(_media_core.serialize_settings(settings))
@@ -992,7 +1131,8 @@ func _on_show_hidden_toggled(enabled: bool) -> void:
 
 func _open_directory(path: String) -> void:
 	_begin_listing(BrowserScan.Kind.FOLDER, path)
-	_start_scan(_listing, _listing.list_folder.bind(_media_core, _preset(), _show_hidden_button.button_pressed))
+	var preset: String = "desktop_camera" if _camera_available else _preset()
+	_start_scan(_listing, _listing.list_folder.bind(_media_core, preset, _show_hidden_button.button_pressed))
 
 
 func _show_history() -> void:
@@ -1007,7 +1147,7 @@ func _record_history() -> void:
 	_recents = _media_core.add_recent(_recents, path, 64)
 	_last_folder = path.get_base_dir().simplify_path()
 	_save_settings()
-	if _browser_kind == BrowserScan.Kind.HISTORY:
+	if _browser_kind == BrowserScan.Kind.HISTORY and _camera_request.is_empty():
 		_show_history()
 
 
@@ -1070,10 +1210,13 @@ func _toggle_favorite() -> void:
 
 
 func _begin_listing(kind: BrowserScan.Kind, path: String = "") -> void:
+	_cancel_camera_request()
 	if _listing != null:
 		_listing.cancel()
 	_listing = BrowserScan.new()
 	_listing.path = path
+	if _choosing_destination:
+		_choose_destination.disabled = true
 	_listing.kind = kind
 	_browser_kind = kind
 	_browser_dir = path
@@ -1094,6 +1237,8 @@ func _begin_listing(kind: BrowserScan.Kind, path: String = "") -> void:
 	_selected_label.tooltip_text = ""
 	_selected_label.text = "Loading…"
 	_open_button.disabled = true
+	_open_button.text = "Open"
+	_export_camera.hide()
 	_browser_entries.clear()
 	_clear_file_list()
 
@@ -1112,13 +1257,19 @@ func _finish_scan(scan: BrowserScan) -> void:
 		if not scan.readable:
 			_browser_error.text = "Cannot read this folder. Check access or reconnect the drive and try again."
 			return
-		_last_folder = scan.path
+		if _choosing_destination:
+			_choose_destination.disabled = false
+		else:
+			_last_folder = scan.path
 	_update_favorite_button()
 	var max_rows := 300 if scan.kind == BrowserScan.Kind.FOLDER else scan.entries.size()
 	for i: int in mini(scan.entries.size(), max_rows):
-		_browser_entries.append(scan.entries[i])
+		if not _choosing_destination or bool(scan.entries[i].get("is_dir", false)):
+			_browser_entries.append(scan.entries[i])
 	if _browser_entries.is_empty():
-		if scan.kind == BrowserScan.Kind.HISTORY:
+		if _choosing_destination:
+			_selected_label.text = "Choose a destination folder"
+		elif scan.kind == BrowserScan.Kind.HISTORY:
 			_selected_label.text = "No history yet." if _recents.is_empty() else "Recent media is currently unavailable."
 		elif scan.kind == BrowserScan.Kind.FAVORITES:
 			_selected_label.text = "Select an item and choose Favorite."
@@ -1165,11 +1316,17 @@ func _scroll_to_top() -> void:
 
 
 func _on_browser_entry_pressed(entry: Dictionary) -> void:
+	_cancel_camera_request()
+	_browser_error.text = ""
 	_selected_folder = bool(entry.get("is_dir", false))
 	_selected_path = str(entry["path"])
 	_selected_label.text = ("Folder: " if _selected_folder else "Selected: ") + str(entry["name"])
 	_selected_label.tooltip_text = _selected_path
 	_open_button.disabled = false
+	var camera: bool = not _selected_folder and _is_camera(_selected_path)
+	var direct: bool = _preset() == "direct_camera"
+	_export_camera.visible = camera and direct and _camera_available
+	_open_button.text = "Export to MP4" if camera and not direct else "Open"
 	_update_favorite_button()
 
 
@@ -1180,11 +1337,90 @@ func _on_browser_entry_gui_input(event: InputEvent, entry: Dictionary, button: B
 		_on_open_pressed()
 
 
+func _choose_import_folder() -> void:
+	_choosing_destination = true
+	_camera_import.hide()
+	_browser_row.show()
+	_favorite_button.hide()
+	_choose_destination.show()
+	_cancel_destination.show()
+	_open_directory(_camera_import._folder)
+
+
+func _finish_import_folder(save: bool) -> void:
+	if save:
+		_camera_import.set_folder(_browser_dir)
+	_choosing_destination = false
+	_favorite_button.show()
+	_choose_destination.hide()
+	_cancel_destination.hide()
+	_browser_row.hide()
+	_camera_import.show()
+
+
+func _close_import() -> void:
+	_camera_import.hide()
+	_browser_row.show()
+	_refresh_browser()
+
+
+func _play_import(path: String) -> void:
+	_close_import()
+	if video_node.load_media_file(path, _show_hidden_button.button_pressed):
+		close_requested.emit()
+	else:
+		_browser_error.text = "Unable to play the imported MP4."
+
+
+func _is_camera(path: String) -> bool:
+	return _media_core.classify_path(path, "desktop_camera") == 3
+
+
+func _cancel_camera_request() -> void:
+	if _camera_request != "" and video_node:
+		video_node.cancel_camera_open()
+		_camera_request = ""
+		_open_button.disabled = false
+
+
+func _on_export_pressed() -> void:
+	if not _camera_available or not _is_camera(_selected_path):
+		_browser_error.text = "Camera export requires the desktop decoder."
+		return
+	_cancel_camera_request()
+	_browser_row.hide()
+	_camera_import.show()
+	_camera_import.inspect(_selected_path)
+
+
+func _on_camera_opened(path: String, error: String) -> void:
+	if error != "":
+		_browser_error.text = error
+	if path != _camera_request:
+		return
+	_camera_request = ""
+	_open_button.disabled = false
+	if error.is_empty():
+		close_requested.emit()
+	else:
+		_selected_label.text = _selected_path.get_file()
+
+
 func _on_open_pressed() -> void:
 	if _selected_path == "" or video_node == null:
 		return
 	if _selected_folder:
 		_open_directory(_selected_path)
+	elif _is_camera(_selected_path):
+		if _preset() != "direct_camera":
+			_on_export_pressed()
+		elif video_node.load_media_file(_selected_path, _show_hidden_button.button_pressed):
+			_camera_request = _selected_path
+			_browser_error.text = ""
+			_selected_label.text = "Opening " + _selected_path.get_file() + "…"
+			_open_button.disabled = true
+		else:
+			_browser_error.text = "Camera playback is unavailable."
 	elif video_node.load_media_file(_selected_path, _show_hidden_button.button_pressed):
 		close_requested.emit()
 	else:
@@ -1263,23 +1499,51 @@ func _update_from_snapshot() -> void:
 	var projection: int = video_node.get_projection()
 	var stereo_layout: int = video_node.get_stereo_layout()
 	var stereo: bool = video_node.is_stereo()
-	_auto_button.disabled = not (is_video or is_image)
+	var camera: bool = video_node.camera_movie != null
+	_level_camera.visible = camera
+	_level_camera.set_pressed_no_signal(video_node.level_horizon)
+	if camera and _adjust.button_pressed:
+		_adjust.set_pressed_no_signal(false)
+		_toggle_adjustments()
+	_adjust.visible = not camera
+	_auto_button.disabled = camera or not (is_video or is_image)
 	_auto_button.text = "Auto-detect format" if video_node.is_auto_mode() else "Re-run auto-detect"
 	for i in _projection_buttons.size():
 		_projection_buttons[i].set_pressed_no_signal(i == projection)
-		_projection_buttons[i].disabled = not has_item
+		_projection_buttons[i].disabled = camera or not has_item
 	for i in _stereo_buttons.size():
 		var active: bool = (i == 0 and not stereo) or (i == 1 and stereo and stereo_layout == 0) or (i == 2 and stereo and stereo_layout == 1)
 		_stereo_buttons[i].set_pressed_no_signal(active)
-		_stereo_buttons[i].disabled = not has_item
+		_stereo_buttons[i].disabled = camera or not has_item
 	_swap_button.set_pressed_no_signal(video_node._is_swapped_eyes())
 	_swap_button.disabled = not stereo
 	_zoom_label.text = "%d%%" % int(round(video_node.get_zoom() * 100.0))
 	var flat: bool = projection == VideoNode.SURFACES.PLANE
-	_zoom_out_button.disabled = not flat or not has_item
-	_zoom_in_button.disabled = not flat or not has_item
-	_zoom_reset_button.disabled = not flat or not has_item
-	_recenter_view_button.disabled = flat or not has_item
+	_projection_buttons[1].text = "%d°" % int(video_node.get_tuning("fov")) if projection == VideoNode.SURFACES.HALF_SPHERE else "180°"
+	var saved: bool = video_node.display_profiles.has(video_node.current_path)
+	_remember.text = "Update file" if saved else "Save for file"
+	_remember.disabled = camera or not has_item
+	_forget.disabled = not saved
+	var fish: bool = projection == VideoNode.SURFACES.FISHEYE or projection == VideoNode.SURFACES.DUAL_FISHEYE
+	_values.aspect.visible = flat
+	_values.cube_layout.visible = projection == VideoNode.SURFACES.CUBEMAP
+	_values.half_resolution.disabled = not has_item or not stereo or video_node._texture2 != null
+	_values.lens_model.disabled = not fish
+	_steppers.fov.visible = fish or projection == VideoNode.SURFACES.HALF_SPHERE
+	for key: String in _values:
+		var value: float = video_node.get_tuning(key)
+		if OPTIONS.has(key):
+			var prefix: String = "Aspect " if key == "aspect" else ("Atlas " if key == "cube_layout" else "")
+			_values[key].text = prefix + str(OPTIONS[key][int(value)])
+		else:
+			_values[key].text = "%d°" % int(value) if key == "fov" else "%+.1f%%" % (value * 100.0)
+			var available: bool = has_item and (key != "lens" or fish) and (stereo or key not in ["convergence", "vertical"])
+			for button: Button in _step_buttons[key]:
+				button.disabled = not available
+	_zoom_out_button.disabled = not has_item or video_node.get_zoom() <= 0.25
+	_zoom_in_button.disabled = not has_item or video_node.get_zoom() >= 4.0
+	_zoom_reset_button.disabled = not has_item
+	_recenter_view_button.disabled = not has_item
 	_recenter_view_button.text = "Recenter Home" if flat else "Recenter View"
 
 	# Audio tab.
@@ -1315,9 +1579,13 @@ func _update_from_snapshot() -> void:
 
 
 func _format_badge(kind: int, _has_media: bool) -> String:
+	if video_node.camera_movie:
+		return "Camera · 360° · Mono"
 	if kind == 2 or kind == 1:
 		var mode := "Auto" if video_node.is_auto_mode() else "Manual"
 		var projection_name: String = PROJECTION_LABELS[clampi(video_node.get_projection(), 0, PROJECTION_LABELS.size() - 1)]
+		if video_node.get_projection() == VideoNode.SURFACES.HALF_SPHERE:
+			projection_name = "%d°" % int(video_node.get_tuning("fov"))
 		if not video_node.is_stereo():
 			return "%s · %s · Mono" % [mode, projection_name]
 		var layout_name: String = STEREO_LABELS[1 + clampi(video_node.get_stereo_layout(), 0, 1)]
@@ -1360,6 +1628,16 @@ func _media_info_text(snap: Dictionary, kind: int, duration: float, present: boo
 		return "Images and MPO stereo images are display-only: audio, play, loop and seeking are disabled."
 	var parts: Array[String] = []
 	parts.append("Duration %s" % _sec_to_str(duration))
+	if video_node.camera_movie:
+		var stats: Dictionary = video_node.camera_movie.call("camera_stats")
+		parts.append("Hardware decode" if stats.hardware else "Software decode")
+		if not stats.leveling:
+			parts.append("Horizon data unavailable")
+		if video_node.current_path.get_extension().to_lower() == "osv" and not stats.p010:
+			parts.append("8-bit preview")
+		if int(stats.audio_skips) > 100 and _camera_available:
+			parts.append("Playback stuttering? Try Files → Export to MP4")
+		return " · ".join(parts)
 	parts.append("Presence: %s" % ("worn" if present else "not worn"))
 	parts.append("Auto-pause %s" % ("on" if bool(snap.get("auto_pause_on_presence_loss", true)) else "off"))
 	return " · ".join(parts)

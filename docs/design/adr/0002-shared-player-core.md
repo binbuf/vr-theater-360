@@ -44,7 +44,7 @@ Implemented for the native M1 foundation:
 
 Remaining integration and validation work
 
-- Validate Linux x86_64 and universal macOS outputs. Steam Frame still needs Linux ARM64 export and FFmpeg packaging. Android hardware playback remains unverified.
+- Linux x86_64 and ARM64 export with the [optional decoder](0004-native-media-compatibility.md). Validate universal macOS outputs, Steam Frame hardware and Android hardware playback.
 - Browser MP4/WebM playback and WebXR session/input remain open WebXR work. The flat Web build still exposes Theora only; the core bridge and platform-neutral presentation adapter are wired.
 - Runtime input-device detection and the gaze-only menu flow are not wired into the native menu yet; only the core input-profile policy exists. Pointer input still uses the existing `MenuView` injected-mouse path rather than a new multi-profile pointer adapter.
 - OpenXR presence is wired in `root.gd`; hardware validation on a headset remains required. Cardboard/MobileVR has no backend yet.

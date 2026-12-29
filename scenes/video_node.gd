@@ -10,11 +10,22 @@ const FILE_EXTS = VIDEO_FILE_EXTS + IMAGE_FILE_EXTS
 enum PLAYBACK_STATE {STOPPED, PLAYING, PAUSED}
 signal playback_state_changed(state: PLAYBACK_STATE)
 signal media_loaded
+signal camera_opened(path: String, error: String)
 signal screen_recenter_requested
 signal immersive_changed(active: bool)
 
 enum VIEW_MODE {VIDEO, IMAGE}
-enum SURFACES {PLANE, HALF_SPHERE, SPHERE, EAC_SPHERE}
+enum SURFACES {PLANE, HALF_SPHERE, SPHERE, EAC_SPHERE, FISHEYE, DUAL_FISHEYE, CUBEMAP}
+const ASPECT_VALUES: Array[float] = [0.0, 4.0/3.0, 16.0/9.0, 2.35, 1.0, 2.0]
+const DEFAULT_TUNING: Dictionary = {
+	"fov": 180, "lens": 0.0, "lens_model": 0, "cube_layout": 0, "aspect": 0,
+	"offset_x": 0.0, "offset_y": 0.0, "convergence": 0.0, "vertical": 0.0
+}
+var display_profiles: Dictionary = {}
+var _tuning: Dictionary = DEFAULT_TUNING.duplicate()
+var _metadata: String = ""
+var _half_mesh: Mesh
+
 enum STEREO_LAYOUT {SBS, TB}
 
 # Command/phase values mirror src/core/player_core.h.
@@ -37,6 +48,20 @@ const PHASE_IMAGE := 6
 const MEDIA_NONE := 0
 const MEDIA_VIDEO := 1
 const MEDIA_IMAGE := 2
+const MEDIA_CAMERA := 3
+const CAMERA_SHADER := preload("res://material/camera_sphere.gdshader")
+var camera_movie: AudioStreamPlayer
+var camera_material: ShaderMaterial
+var level_horizon: bool = true
+var _pending_movie: AudioStreamPlayer
+var _pending_material: ShaderMaterial
+var _pending_path: String
+var _pending_hidden: bool
+var _pending_step: int
+var _pending_index: int
+var _camera_refresh: int = 0
+var _camera_target: float = 0.0
+var _camera_failed: bool = false
 
 var mono_material: StandardMaterial3D
 const STEREO_SHADER := preload("res://material/media_stereo.gdshader")
@@ -112,20 +137,29 @@ func _ready() -> void:
 
 	surfaces[SURFACES.PLANE].mesh = QuadMesh.new()
 	_idle.shader = preload("res://material/idle.gdshader")
-	surfaces[SURFACES.HALF_SPHERE].mesh = load("res://geometry/half_sphere.obj")
+	_half_mesh = load("res://geometry/half_sphere.obj") as Mesh
+	surfaces[SURFACES.HALF_SPHERE].mesh = _half_mesh
 	surfaces[SURFACES.EAC_SPHERE].mesh = load("res://geometry/eac_sphere.obj")
 	surfaces[SURFACES.SPHERE].mesh = load("res://geometry/sphere.obj")
+	for index: int in [SURFACES.FISHEYE, SURFACES.DUAL_FISHEYE, SURFACES.CUBEMAP]:
+		surfaces[index].mesh = surfaces[SURFACES.SPHERE].mesh
 
 	load_surface(SURFACES.PLANE)
 	_drain_core_commands()
 
 
 func _process(delta: float) -> void:
-	if _refresh_active:
+	if camera_movie:
+		_advance_camera()
+	elif _refresh_active:
 		_update_refresh()
 	elif _backend_kind == MEDIA_VIDEO and player.stream != null and not player.paused:
 		core.observe_position(player.stream_position)
 
+	# Submit the first camera frame before starting the generator. The first
+	# draw may need to compile a pipeline on a cold shader cache.
+	if _pending_movie:
+		_poll_candidate()
 	core.advance(delta)
 	_drain_core_commands()
 
@@ -134,6 +168,11 @@ func _process(delta: float) -> void:
 		if camera:
 			var offset := Vector3.UP * _screen.y
 			video_surface.position = camera.global_position + offset - video_surface.basis.z * _screen.z
+
+
+func _exit_tree() -> void:
+	cancel_camera_open()
+	_release_camera()
 
 
 func _notification(what: int) -> void:
@@ -148,6 +187,8 @@ func _capability_preset() -> String:
 		return "theora_only"
 	if OS.has_feature("android"):
 		return "android_ffmpeg"
+	if ClassDB.class_exists("CameraMovie"):
+		return "direct_camera"
 	return "desktop_ffmpeg"
 
 
@@ -161,7 +202,6 @@ func get_playback_snapshot() -> Dictionary:
 
 func set_screen(dimensions: Vector3) -> void:
 	_screen = dimensions
-	_zoom = 1.0
 	_adjust_plane_size()
 
 
@@ -181,6 +221,8 @@ func _adjust_plane_size() -> void:
 			aspect = float(texture.get_width()) / float(texture.get_height())
 			if _is_stereo and not _texture2 and not _half_resolution:
 				aspect *= 0.5 if _stereo_layout == STEREO_LAYOUT.SBS else 2.0
+		if int(_tuning.aspect) != 0:
+			aspect = ASPECT_VALUES[int(_tuning.aspect)]
 	if home_core != null:
 		var home_snap := home_core.get_snapshot()
 		var room: int = int(home_snap.get("current_room", -1))
@@ -235,6 +277,7 @@ func _load_external_image(path: String) -> Image:
 	if tex_file == null:
 		return null
 	var bytes := tex_file.get_buffer(tex_file.get_length())
+	_metadata = media_core.photo_tags(bytes)
 	var img := Image.new()
 	var lower_path := path.to_lower()
 	if lower_path.ends_with(".png"):
@@ -267,8 +310,28 @@ func _refresh_playlist(path: String) -> void:
 		_current_file_idx = 0
 
 
+# Camera opens are accepted immediately and committed only after all four
+# planes of the first synchronized pair have reached the renderer.
 func load_media_file(path: String, include_hidden: bool = false) -> bool:
+	return _request_file(path, include_hidden, 0, -1)
+
+
+func _request_file(path: String, include_hidden: bool, step: int, index: int) -> bool:
+	cancel_camera_open()
 	var kind: int = media_core.classify_path(path, _capability_preset())
+	if kind == MEDIA_CAMERA:
+		_pending_movie = ClassDB.instantiate("CameraMovie") as AudioStreamPlayer
+		if not _pending_movie:
+			return false
+		_pending_path = path
+		_pending_hidden = include_hidden
+		_pending_step = step
+		_pending_index = index
+		_pending_material = ShaderMaterial.new()
+		_pending_material.shader = CAMERA_SHADER
+		add_child(_pending_movie)
+		_pending_movie.call("open_camera", ProjectSettings.globalize_path(path), _pending_material)
+		return true
 	if kind == MEDIA_NONE:
 		push_warning("Unsupported media type: %s" % path)
 		return false
@@ -277,6 +340,71 @@ func load_media_file(path: String, include_hidden: bool = false) -> bool:
 	core.open_media(path, kind, is_loop, bool(snap.get("present", true)))
 	_drain_core_commands()
 	return current_path == path and not _is_error()
+
+
+func cancel_camera_open() -> void:
+	if _pending_movie:
+		_pending_movie.call("close_camera")
+		_pending_movie.queue_free()
+	_pending_movie = null
+	_pending_material = null
+	_pending_path = ""
+
+
+func _release_camera() -> void:
+	if camera_movie:
+		surfaces[SURFACES.SPHERE].material_override = mono_material
+		camera_movie.call("close_camera")
+		camera_movie.queue_free()
+	camera_movie = null
+	camera_material = null
+	_camera_refresh = 0
+	_camera_failed = false
+
+
+func _poll_candidate() -> void:
+	var status: int = int(_pending_movie.call("advance_camera"))
+	if status == 0:
+		return
+	var path: String = _pending_path
+	if status < 0:
+		var reason: String = str(_pending_movie.call("camera_error"))
+		cancel_camera_open()
+		if _pending_step != 0:
+			var next: int = _pending_index + _pending_step
+			if next >= 0 and next < _file_list.size():
+				_request_file(_file_list[next], _playlist_include_hidden, _pending_step, next)
+				return
+			reason = "No further playable files. " + reason
+		camera_opened.emit(path, reason)
+		return
+	_playlist_include_hidden = _pending_hidden
+	core.open_media(path, MEDIA_VIDEO, is_loop, bool(_snapshot().get("present", true)))
+	_drain_core_commands()
+	camera_opened.emit(path, "")
+
+
+func _advance_camera() -> void:
+	if _camera_failed:
+		return
+	var status: int = int(camera_movie.call("advance_camera"))
+	if status < 0:
+		_camera_failed = true
+		camera_movie.call("set_running", false)
+		core.observe_error(_backend_generation, str(camera_movie.call("camera_error")))
+	elif status == 3:
+		_on_video_player_finished()
+	elif status == 1 and _camera_refresh != 0:
+		core.observe_refreshed(_backend_generation, _camera_refresh, _camera_target)
+		_camera_refresh = 0
+	elif status > 0:
+		core.observe_position(float(camera_movie.call("camera_position")))
+
+
+func set_level_horizon(enabled: bool) -> void:
+	level_horizon = enabled
+	if camera_material:
+		camera_material.set_shader_parameter("level_horizon", enabled)
 
 
 func _is_error() -> bool:
@@ -319,6 +447,7 @@ func _backend_load(path: String, kind: int, generation: int) -> void:
 	# Media replacement is transactional: stop the previous transport before
 	# attempting the new item, so a failed replacement can never leave the old
 	# video playing behind an error state.
+	_release_camera()
 	_backend_generation = generation
 	_backend_kind = kind
 	_cancel_local_refresh()
@@ -331,6 +460,8 @@ func _backend_load(path: String, kind: int, generation: int) -> void:
 	_texture2 = null
 	_detect_seq += 1
 	_zoom = 1.0
+	_metadata = ""
+	_tuning = DEFAULT_TUNING.duplicate()
 	_auto_mode = auto_detect_mode
 	if kind == MEDIA_IMAGE:
 		var image := _load_external_image(path)
@@ -343,14 +474,34 @@ func _backend_load(path: String, kind: int, generation: int) -> void:
 		current_path = path
 		_refresh_playlist(path)
 		_apply_texture(ImageTexture.create_from_image(image))
-		if _auto_mode:
-			_apply_format(media_core.detect_format(current_file, image))
+		if not _restore_profile() and _auto_mode:
+			_apply_format(media_core.detect_format(current_file, image, _metadata))
 		media_loaded.emit()
 		core.observe_load_completed(generation, true, 0.0)
 		return
 
 	_view_mode = VIEW_MODE.VIDEO
 	player.paused = true
+	if _pending_movie and path == _pending_path:
+		camera_movie = _pending_movie
+		camera_material = _pending_material
+		_pending_movie = null
+		_pending_material = null
+		_pending_path = ""
+		player.stream = null
+		current_file = path.get_file()
+		current_path = path
+		_refresh_playlist(path)
+		_is_stereo = false
+		_half_resolution = false
+		_apply_eye_order(false)
+		load_surface(SURFACES.SPHERE)
+		set_stereo(false)
+		set_level_horizon(level_horizon)
+		_restore_audio()
+		core.observe_load_completed(generation, true, float(camera_movie.call("camera_length")))
+		media_loaded.emit()
+		return
 	if not _load_video_stream(path):
 		_set_idle_surface()
 		core.observe_load_completed(generation, false, 0.0, "Unable to load video")
@@ -359,8 +510,9 @@ func _backend_load(path: String, kind: int, generation: int) -> void:
 	current_path = path
 	_refresh_playlist(path)
 	_apply_texture($VideoViewport.get_texture())
-	var hints := media_core.detect_format(current_file)
-	if _auto_mode:
+	_metadata = str(player.stream.get_meta("spatial_tags", ""))
+	var hints := media_core.detect_format(current_file, null, _metadata)
+	if not _restore_profile() and _auto_mode:
 		_apply_format(hints)
 	media_loaded.emit()
 	var duration: float = maxf(0.0, player.get_stream_length())
@@ -381,9 +533,13 @@ func _backend_play(generation: int) -> void:
 	if _refresh_active:
 		_cancel_local_refresh()
 	_restore_audio()
-	if not player.is_playing():
-		player.play()
-	player.paused = false
+	if camera_movie:
+		_camera_refresh = 0
+		camera_movie.call("set_running", true)
+	else:
+		if not player.is_playing():
+			player.play()
+		player.paused = false
 	core.observe_play_confirmed(generation)
 	playback_state_changed.emit(PLAYBACK_STATE.PLAYING)
 
@@ -393,7 +549,9 @@ func _backend_pause(generation: int) -> void:
 		return
 	if _refresh_active:
 		_cancel_local_refresh()
-	if player.is_playing():
+	if camera_movie:
+		camera_movie.call("set_running", false)
+	elif player.is_playing():
 		player.paused = true
 	_restore_audio()
 	core.observe_transport_stopped(generation)
@@ -401,12 +559,21 @@ func _backend_pause(generation: int) -> void:
 
 
 func _backend_seek(generation: int, target: float) -> void:
+	if camera_movie and generation == _backend_generation:
+		_camera_refresh = 0
+		camera_movie.call("reposition", target)
+		return
 	if generation != _backend_generation or player.stream == null:
 		return
 	player.stream_position = maxf(0.0, target)
 
 
 func _backend_refresh(generation: int, serial: int, target: float) -> void:
+	if camera_movie and generation == _backend_generation:
+		_camera_refresh = serial
+		_camera_target = target
+		camera_movie.call("reposition", target)
+		return
 	if generation != _backend_generation or _backend_kind != MEDIA_VIDEO or player.stream == null:
 		return
 	_cancel_local_refresh()
@@ -452,7 +619,9 @@ func _cancel_local_refresh() -> void:
 	_restore_audio()
 
 
-func _backend_cancel_refresh(_serial: int) -> void:
+func _backend_cancel_refresh(serial: int) -> void:
+	if _camera_refresh == serial:
+		_camera_refresh = 0
 	_cancel_local_refresh()
 
 
@@ -464,6 +633,9 @@ func _backend_audio(gain_db: float, muted: bool) -> void:
 
 
 func _restore_audio() -> void:
+	if camera_movie:
+		camera_movie.volume_db = -80.0 if _audio_muted else clampf(_audio_gain_db, -80.0, 0.0)
+		return
 	if player == null:
 		return
 	if _audio_muted or _audio_gain_db <= -79.0:
@@ -504,17 +676,36 @@ func _drain_core_commands() -> void:
 
 
 func set_stereo(is_stereo: bool) -> void:
+	if camera_movie:
+		camera_material.set_shader_parameter("zoom", _zoom)
+		video_surface.material_override = camera_material
+		return
 	_is_stereo = is_stereo
 	if current_file.is_empty() and _surface_id == SURFACES.PLANE:
 		video_surface.material_override = _idle
-	elif _is_stereo and _texture2 != null:
-		video_surface.material_override = stereo_2img_material
-	elif _is_stereo:
-		stereo_material.set_shader_parameter("top_bottom", _stereo_layout == STEREO_LAYOUT.TB)
-		stereo_material.set_shader_parameter("eac", _surface_id == SURFACES.EAC_SPHERE)
-		video_surface.material_override = stereo_material
-	else:
+		return
+	var center := Vector2(float(_tuning.offset_x), float(_tuning.offset_y))
+	var eye := Vector2(float(_tuning.convergence), float(_tuning.vertical))
+	var cropped: bool = _surface_id == SURFACES.HALF_SPHERE and int(_tuning.fov) != 180
+	if _surface_id == SURFACES.HALF_SPHERE:
+		video_surface.mesh = surfaces[SURFACES.SPHERE].mesh if cropped else _half_mesh
+	var immersive_zoom: float = 1.0 if _surface_id == SURFACES.PLANE else _zoom
+	if not _is_stereo and _surface_id < SURFACES.FISHEYE and not cropped and center == Vector2.ZERO and immersive_zoom == 1.0:
 		video_surface.material_override = mono_material
+	else:
+		var mat: ShaderMaterial = stereo_2img_material if _is_stereo and _texture2 != null else stereo_material
+		mat.set_shader_parameter("mono", not _is_stereo)
+		mat.set_shader_parameter("immersive_zoom", immersive_zoom)
+		mat.set_shader_parameter("top_bottom", _stereo_layout == STEREO_LAYOUT.TB)
+		mat.set_shader_parameter("eac", _surface_id == SURFACES.EAC_SPHERE)
+		mat.set_shader_parameter("projection", 0 if _surface_id == SURFACES.HALF_SPHERE and not cropped else _surface_id)
+		mat.set_shader_parameter("field_of_view", float(_tuning.fov))
+		mat.set_shader_parameter("cube_layout", int(_tuning.cube_layout))
+		mat.set_shader_parameter("lens", float(_tuning.lens))
+		mat.set_shader_parameter("equisolid", int(_tuning.lens_model) == 1)
+		mat.set_shader_parameter("center_shift", center)
+		mat.set_shader_parameter("eye_shift", eye)
+		video_surface.material_override = mat
 	_adjust_plane_size()
 
 
@@ -540,15 +731,66 @@ func set_stereo_layout(layout: int) -> void:
 		set_stereo(true)
 
 
+func get_tuning(key: String) -> float:
+	return float(_half_resolution) if key == "half_resolution" else float(_tuning[key])
+
+
+func set_tuning(key: String, value: float) -> void:
+	if key == "half_resolution":
+		_half_resolution = value != 0.0
+	elif DEFAULT_TUNING.has(key):
+		_tuning[key] = value
+	else:
+		return
+	_auto_mode = false
+	cancel_auto_detect()
+	set_stereo(_is_stereo)
+
+
+func remember_display() -> void:
+	if camera_movie:
+		return
+	if current_path.is_empty():
+		return
+	_auto_mode = false
+	cancel_auto_detect()
+	var profile: Dictionary = _tuning.duplicate()
+	profile.merge({"projection": _surface_id, "layout": _stereo_layout, "stereo": int(_is_stereo),
+			"swap": int(_swapped_eyes), "half_resolution": int(_half_resolution), "zoom": _zoom})
+	display_profiles[current_path] = profile
+
+
+func _restore_profile() -> bool:
+	if not display_profiles.has(current_path):
+		return false
+	var profile: Dictionary = display_profiles[current_path]
+	_auto_mode = false
+	for key: String in DEFAULT_TUNING:
+		_tuning[key] = profile.get(key, DEFAULT_TUNING[key])
+	_zoom = float(profile.get("zoom", 1.0))
+	_stereo_layout = int(profile.get("layout", 0))
+	_half_resolution = bool(profile.get("half_resolution", 0))
+	_apply_eye_order(bool(profile.get("swap", 0)))
+	load_surface(int(profile.projection))
+	set_stereo(bool(profile.get("stereo", 0)))
+	return true
+
+
 func set_stereo_manual(is_stereo: bool, layout: int = -1) -> void:
+	if camera_movie:
+		return
 	_auto_mode = false
 	cancel_auto_detect()
 	if layout >= 0 and layout <= STEREO_LAYOUT.TB:
+		if layout != _stereo_layout:
+			_half_resolution = false
 		_stereo_layout = layout
 	set_stereo(is_stereo)
 
 
 func set_projection(surface_id: int) -> void:
+	if camera_movie:
+		return
 	_auto_mode = false
 	cancel_auto_detect()
 	load_surface(surface_id)
@@ -559,25 +801,33 @@ func cancel_auto_detect() -> void:
 
 
 func rerun_auto_detect() -> void:
+	if camera_movie:
+		return
 	_auto_mode = true
+	_tuning = DEFAULT_TUNING.duplicate()
+	_zoom = 1.0
 	_detect_seq += 1
 	if current_path.is_empty():
 		return
 	if _view_mode == VIEW_MODE.IMAGE:
 		_detect_image(mono_material.albedo_texture)
 	else:
-		_apply_format(media_core.detect_format(current_file))
-		_auto_detect_mode(_detect_seq, current_path)
+		var hints: Dictionary = media_core.detect_format(current_file, null, _metadata)
+		_apply_format(hints)
+		if not bool(hints.get("complete_hints", false)):
+			_auto_detect_mode(_detect_seq, current_path)
 
 
 func _detect_image(texture: Texture2D) -> void:
 	var image: Image = texture.get_image() if DisplayServer.get_name() != "headless" else null
-	_apply_format(media_core.detect_format(current_file, image))
+	_apply_format(media_core.detect_format(current_file, image, _metadata))
 
 
 func _apply_format(result: Dictionary) -> void:
 	if result.is_empty():
 		return
+	_tuning.fov = int(result.get("fov", 180))
+	_tuning.cube_layout = int(result.get("cube_layout", 0))
 	_stereo_layout = int(result["layout"])
 	_half_resolution = bool(result["half_resolution"])
 	_apply_eye_order(bool(result["swap"]))
@@ -599,7 +849,7 @@ func _auto_detect_mode(seq: int, path: String) -> void:
 		var img: Image = player.get_video_texture().get_image()
 		if img == null or img.is_empty():
 			continue
-		var result := media_core.detect_format(path.get_file(), img)
+		var result := media_core.detect_format(path.get_file(), img, _metadata)
 		if bool(result.get("informative", false)):
 			_apply_format(result)
 			return
@@ -625,21 +875,23 @@ func toggle_pause() -> void:
 	_drain_core_commands()
 
 
+func _set_zoom(value: float) -> void:
+	if current_file.is_empty():
+		return
+	_zoom = clampf(value, 0.25, 4.0)
+	set_stereo(_is_stereo)
+
+
 func zoom_in() -> void:
-	if _surface_id == SURFACES.PLANE and current_file != "":
-		_zoom = minf(_zoom * 1.125, 4.0)
-		_adjust_plane_size()
+	_set_zoom(_zoom * 1.125)
 
 
 func zoom_out() -> void:
-	if _surface_id == SURFACES.PLANE and current_file != "":
-		_zoom = maxf(_zoom / 1.125, 0.25)
-		_adjust_plane_size()
+	_set_zoom(_zoom / 1.125)
 
 
 func reset_zoom() -> void:
-	_zoom = 1.0
-	_adjust_plane_size()
+	_set_zoom(1.0)
 
 
 func get_zoom() -> float:
@@ -674,18 +926,19 @@ func _is_swapped_eyes() -> bool:
 	return _swapped_eyes
 
 
-func load_next_file() -> void:
-	if _file_list.is_empty():
+func _navigate(step: int) -> void:
+	if _file_list.size() <= 1:
 		return
-	_current_file_idx = (_current_file_idx + 1) % _file_list.size()
-	load_media_file(_file_list[_current_file_idx], _playlist_include_hidden)
+	var index: int = (_current_file_idx + step + _file_list.size()) % _file_list.size()
+	_request_file(_file_list[index], _playlist_include_hidden, step, index)
+
+
+func load_next_file() -> void:
+	_navigate(1)
 
 
 func load_prev_file() -> void:
-	if _file_list.is_empty():
-		return
-	_current_file_idx = (_current_file_idx - 1 + _file_list.size()) % _file_list.size()
-	load_media_file(_file_list[_current_file_idx], _playlist_include_hidden)
+	_navigate(-1)
 
 
 func skip_forward() -> void:

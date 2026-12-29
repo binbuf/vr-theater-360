@@ -1,3 +1,5 @@
+#include "camera_projection.h"
+#include "camera_timing.h"
 #include "home_core.h"
 #include "input_policy.h"
 #include "media_core.h"
@@ -643,6 +645,80 @@ void test_home() {
 }
 
 void test_formats() {
+    const auto direct = capabilities_for_preset("direct_camera");
+    expect(build_playlist({{"a.360", "a.360"}, {"b.mp4", "b.mp4"}, {"C.INSV", "C.INSV"}}, direct) ==
+        std::vector<std::string>{"a.360","b.mp4","C.INSV"}, "raw candidates only enter capable playlists");
+    expect(camera::paired(1,1.0049,100) && !camera::paired(1,1.0051,100), "pair tolerance scales with rate");
+    camera::MotionWindow motion;
+    motion.put(2236, {0,1,0});
+    expect(!motion.get(2237,false) && motion.get(2237,true) && !motion.get(2238,true),
+        "MAX short final group can cover one missing tail sample only");
+    motion.put(2236+384,{0,0,1});
+    expect(!motion.get(2236,false) && motion.get(2620,false)->z == 1,"no stale motion after wrap");
+    expect(camera::p010_code(1023) == 65472 && camera::p010_code(64) == 4096,"P010 left alignment");
+    const auto import_caps = capabilities_for_preset("desktop_camera");
+    expect(classify_path("a.INSV", import_caps) == MediaType::Camera &&
+           classify_path("b.360", import_caps) == MediaType::Camera &&
+           classify_path("c.osv", import_caps) == MediaType::Camera &&
+           classify_path("c.osv", capabilities_for_preset("desktop_ffmpeg")) == MediaType::Other, "import only supported raw formats");
+    expect(build_playlist({{"a.360", "a.360"}, {"b.mp4", "b.mp4"}}, import_caps) ==
+           std::vector<std::string>{"b.mp4"}, "exclude unstitched footage from playback");
+    const camera::OsmoLens osmo{1050,1050,1920,1920,{}, {0,0,0,1}};
+    const auto rim = osmo.project({0,1,0}, 0);
+    const auto opposite = osmo.project({0,-1,0}, 0);
+    expect(near(osmo.project({0,0,1},0).x,959.5) && rim.x > 1850 && rim.x < 1852 &&
+           near(rim.x + opposite.x, 1919),
+           "Osmo 4K center and 90 degree lens rim");
+    const auto level = camera::Horizon({0,0,1}).rotate({0,0,1});
+    expect(near(level.y, -1), "vertical camera keeps an orthogonal horizon");
+    const auto front = camera::max_eac({0, 0, 1});
+    const auto back = camera::max_eac({0, 0, -1});
+    expect(front.first.track == 0 && back.first.track == 1 && near(front.first.x, 2047.5),
+           "MAX front and rear use different tracks");
+    const auto join = camera::max_eac({1, 0, 0});
+    expect(join.blend > 0.4 && join.blend < 0.6 && near(join.second.x - join.first.x, 64),
+           "MAX duplicated edge is blended");
+    camera::SeamMatcher matcher;
+    const auto ramps = [](int, auto& a, auto& b) {
+        for (int i=0; i<int(a.size()); ++i) {
+            a[i] = 4.0f*i;
+            b[i] = 4.0f*(i+8);
+        }
+    };
+    const auto& ring = matcher.match(false,false,ramps);
+    expect(std::abs(ring.offset[11]-0.01)<1e-6, "recover radial disparity from translated ramps");
+    expect(std::abs(ring.aligned({1,0,0},0,0).z-0.01)<1e-6 &&
+        std::abs(ring.aligned({1,0,0},1,0).z+0.01)<1e-6, "symmetric lens alignment");
+    expect(camera::Seam::ring({1,-0.0001,0})>383.9 && camera::Seam::ring({1,0.0001,0})<0.1,
+        "cyclic seam interpolation");
+    matcher.reset();
+    const auto& tile = matcher.match(true,false,ramps);
+    const auto aligned = camera::max_eac({1,0,0},tile);
+    expect(std::abs(aligned.second.x-aligned.first.x-48)<0.001, "MAX opposite shifts inside duplicated columns");
+    matcher.reset();
+    const auto& flat = matcher.match(false,true,[](int, auto& a, auto& b) { a.fill(37); b.fill(41); });
+    expect(flat.offset[0]==0 && flat.tangent[0]==0 && std::abs(flat.bias[0]-4)<0.001,
+        "seek resets disparity and estimates smooth exposure on flat scene");
+    const auto vr = detect_format("clip_VR180SBS.mp4", {}, 0, 0);
+    expect(vr.projection == 1 && vr.stereo && vr.complete_hints, "combined VR180 prefix");
+    expect(detect_format("tour_360LR.mp4", {}, 0, 0).complete_hints, "combined left-right");
+    expect(detect_format("film_top-bottom.mp4", {}, 0, 0).layout == 1, "hyphenated top-bottom");
+    expect(detect_format("film_HOU.mp4", {}, 0, 0).half_resolution, "half over-under");
+    const auto lens = detect_format("clip_MKX200_3DH.mp4", {}, 0, 0);
+    expect(lens.fov == 200 && lens.stereo && lens.projection == 4, "MKX fisheye");
+    expect(detect_format("dual-fisheye_360_mono.jpg", {}, 0, 0).projection == 5, "dual fisheye");
+    expect(detect_format("cube_c6x1_BT.mp4", {}, 0, 0).cube_layout == 1, "cube strip");
+    expect(detect_format("tour_VR220_3DV.mp4", {}, 0, 0).fov == 220, "220 degree equirectangular");
+    const auto tags = detect_format("clip_180.mp4", {}, 0, 0, "_360_BT");
+    expect(tags.complete_hints && tags.projection == 1 && tags.swap && tags.layout == 1, "metadata fills missing dimension");
+    const std::string xmp = R"(<GPano:ProjectionType>equirectangular</GPano:ProjectionType> GSpherical:StereoMode="left-right")";
+    expect(photo_tags({reinterpret_cast<const std::uint8_t*>(xmp.data()), xmp.size()}) == "_360_LR", "spherical XMP");
+    PlayerSettings profiles;
+    profiles.display_profiles["D:/旅行/film.mp4"] = {{"projection", 4}, {"zoom", 1.25}, {"lens", -0.12}};
+    auto restored = parse_settings(serialize_settings(profiles));
+    expect(restored.display_profiles == profiles.display_profiles, "per-file profile roundtrip");
+    expect(!valid_display_profile({{"projection", 42}}) && !valid_display_profile({{"projection", 4}, {"zoom", 0}}),
+           "reject invalid profile values");
     const auto sbs = detect_format("Trip.VR180.SBS.jpg", {}, 0, 0);
     expect(sbs.projection == 1 && sbs.stereo && sbs.layout == 0, "180 SBS still");
     const auto tb = detect_format("trip_360_over-under.OGV", {}, 0, 0);
@@ -654,6 +730,11 @@ void test_formats() {
     expect(!detect_format("clip_360", img, 128, 64).informative, "retry missing layout on blank opening");
     expect(!detect_format("clip_SBS", img, 128, 64).informative, "retry missing projection on blank opening");
     expect(detect_format("clip_360tb", img, 128, 64).complete_hints, "combined filename tokens");
+    for (const auto* name : {"clip_HSBS_RL", "clip_RL_HSBS", "clip_HOU_BT"}) {
+        const auto format = detect_format(name, {}, 0, 0);
+        expect(format.half_resolution && format.swap, "eye order and packing compose");
+    }
+    expect(detect_format("clip_c6x1_cubemap", {}, 0, 0).cube_layout == 1, "preserve explicit cube layout");
     expect(detect_format("clip_flat_HSBS", {}, 0, 0).half_resolution, "half SBS keeps encoded aspect");
     for (int y = 1; y < 63; ++y) {
         for (int x = 0; x < 128; ++x) img[y * 128 + x] = static_cast<std::uint8_t>((x * 37 + y * 53 + x*y) % 255);

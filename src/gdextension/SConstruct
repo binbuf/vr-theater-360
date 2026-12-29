@@ -3,7 +3,15 @@ import sys
 
 godot_cpp_path = os.environ.get("GODOT_CPP_PATH", "thirdparty/godot-cpp")
 # Keep project flags local to the extension. godot-cpp builds its own library.
-env = SConscript(os.path.join(godot_cpp_path, "SConstruct")).Clone()
+if os.environ.get("CROSS_COMPILE") and ARGUMENTS.get("platform") == "linux":
+    env = Environment(tools=["default"], PLATFORM="")
+    prefix = os.environ.get("CROSS_COMPILE", "")
+    if prefix:
+        for key, tool in [("CC", "gcc"), ("CXX", "g++"), ("AR", "ar"), ("RANLIB", "ranlib")]:
+            env[key] = prefix + tool
+    env = SConscript(os.path.join(godot_cpp_path, "SConstruct"), exports=["env"]).Clone()
+else:
+    env = SConscript(os.path.join(godot_cpp_path, "SConstruct")).Clone()
 
 env.Append(CPPPATH=["#", "#../core"])
 # godot-cpp defaults its environment to C++17. Replace that standard flag so
@@ -21,6 +29,8 @@ if env.get("is_msvc", False) or os.path.basename(str(env.get("CC", ""))).lower()
     env.Append(CXXFLAGS=["/std:c++20", "/EHsc", "/W4"])
 else:
     env.Append(CXXFLAGS=["-std=c++20", "-Wall", "-Wextra"])
+    for folder in ("include", "gen/include", "gdextension"):
+        env.Append(CXXFLAGS=["-isystem", os.path.abspath(os.path.join(godot_cpp_path, folder))])
 
 env.Replace(SHLIBPREFIX="lib" if env["platform"] == "android" else "")
 sources = Glob("*.cpp") + Glob("../core/*.cpp")

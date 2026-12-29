@@ -156,7 +156,52 @@ void skip_value(const std::string& text, std::size_t& pos) {
         ++pos;
     }
 }
+bool parse_profiles(const std::string& text, std::size_t& pos, DisplayProfiles& profiles) {
+    const auto take = [&](char c) {
+        skip_ws(text, pos);
+        if (pos == text.size() || text[pos] != c) return false;
+        ++pos;
+        return true;
+    };
+    if (!take('{')) return false;
+    if (take('}')) return true;
+    do {
+        std::string path;
+        if (!parse_string(text, pos, path) || !take(':') || !take('{')) return false;
+        DisplayProfile profile;
+        if (!take('}')) {
+            do {
+                std::string key;
+                double value = 0.0;
+                if (!parse_string(text, pos, key) || !take(':') || !parse_number(text, pos, value)) return false;
+                profile[key] = value;
+            } while (take(','));
+            if (!take('}')) return false;
+        }
+        if (!path.empty() && valid_display_profile(profile)) profiles[path] = std::move(profile);
+    } while (take(','));
+    return take('}');
+}
+
 }  // namespace
+
+bool valid_display_profile(const DisplayProfile& profile) {
+    static const std::map<std::string, std::pair<double, double>> limits = {
+        {"projection", {0, 6}}, {"layout", {0, 1}}, {"stereo", {0, 1}}, {"swap", {0, 1}},
+        {"half_resolution", {0, 1}}, {"fov", {90, 360}}, {"lens", {-0.5, 0.5}},
+        {"cube_layout", {0, 4}}, {"aspect", {0, 5}}, {"zoom", {0.25, 4}},
+        {"offset_x", {-0.25, 0.25}}, {"offset_y", {-0.25, 0.25}}, {"convergence", {-0.1, 0.1}},
+        {"vertical", {-0.1, 0.1}}, {"lens_model", {0, 1}}
+    };
+    if (!profile.contains("projection")) return false;
+    for (const auto& [key, value] : profile) {
+        auto it = limits.find(key);
+        if (it == limits.end() || !std::isfinite(value) || value < it->second.first || value > it->second.second)
+            return false;
+        if (it->second.first >= 0 && key != "zoom" && std::trunc(value) != value) return false;
+    }
+    return true;
+}
 
 std::string serialize_settings(const PlayerSettings& settings) {
     std::ostringstream out;
@@ -183,6 +228,22 @@ std::string serialize_settings(const PlayerSettings& settings) {
     write_paths("favorite_folders", settings.favorite_folders);
     out << ",\n";
     write_paths("favorite_media", settings.favorite_media);
+    out << ",\n  \"display_profiles\": {";
+    bool first_path = true;
+    for (const auto& [path, profile] : settings.display_profiles) {
+        if (path.empty() || !valid_display_profile(profile)) continue;
+        if (!first_path) out << ", ";
+        first_path = false;
+        out << "\"" << escape_json(path) << "\": {";
+        bool first_key = true;
+        for (const auto& [key, value] : profile) {
+            if (!first_key) out << ", ";
+            first_key = false;
+            out << "\"" << key << "\": " << value;
+        }
+        out << "}";
+    }
+    out << "}";
     out << "\n}\n";
     return out.str();
 }
@@ -267,6 +328,11 @@ PlayerSettings parse_settings(const std::string& text, bool* ok) {
             } else {
                 skip_value(text, pos);
                 valid = false;
+            }
+        } else if (key == "display_profiles") {
+            if (!parse_profiles(text, pos, settings.display_profiles)) {
+                valid = false;
+                break;
             }
         } else if (key == "recents" || key == "favorite_folders" || key == "favorite_media") {
             auto& paths = key == "recents" ? settings.recents :
