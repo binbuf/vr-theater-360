@@ -34,7 +34,7 @@ DIGEST = {
 HOST = "windows" if sys.platform == "win32" else "linux"
 ARCH = "arm64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
 TARGET = "win64" if HOST == "windows" else "linux64"
-GPL = "https://raw.githubusercontent.com/FFmpeg/FFmpeg/c9f829d653/COPYING.GPLv3"
+GPL = ROOT / "thirdparty/ffmpeg/COPYING.GPLv3"
 ADDON = ROOT / "addons" / "ffmpeg"
 
 
@@ -187,12 +187,9 @@ def install(out: Path) -> None:
         key, value = line.split(" = ")
         config["libraries"][key] = value
     config["configuration"]["compatibility_minimum"] = '"4.8"'
-    gpl = WORK / "COPYING.GPLv3"
-    if not gpl.exists():
-        urllib.request.urlretrieve(GPL, gpl)
-    if hashlib.sha256(gpl.read_bytes()).hexdigest() != "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903":
+    if hashlib.sha256(GPL.read_bytes()).hexdigest() != "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903":
         raise SystemExit("Invalid GPL license digest")
-    shutil.copy2(gpl, out / "FFmpeg-GPLv3.txt")
+    shutil.copy2(GPL, out / "FFmpeg-GPLv3.txt")
     shutil.copy2(ROOT / "THIRD_PARTY_LICENSES.md", out / "THIRD_PARTY_LICENSES.txt")
     extras = ["EIRTeam-LICENSE.txt", "FFmpeg-LICENSE.txt", "FFmpeg-GPLv3.txt", "THIRD_PARTY_LICENSES.txt"]
     if ARCH == "x86_64":

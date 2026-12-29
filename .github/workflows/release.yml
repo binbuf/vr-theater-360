@@ -4,6 +4,12 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Native package to rebuild
+        type: choice
+        default: all
+        options: [all, windows, linux, macos, android, quest, pico, steamframe]
 
 permissions:
   contents: read
@@ -11,28 +17,15 @@ permissions:
 jobs:
   build:
     name: Build ${{ matrix.platform }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.platform == 'windows' && 'windows-latest' || matrix.platform == 'macos' && 'macos-latest' || 'ubuntu-24.04' }}
     permissions:
       contents: write
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: windows
-            os: windows-latest
-          - platform: linux
-            os: ubuntu-24.04
-          - platform: macos
-            os: macos-latest
-          - platform: android
-            os: ubuntu-24.04
-          - platform: quest
-            os: ubuntu-24.04
-          - platform: pico
-            os: ubuntu-24.04
-          - platform: steamframe
-            os: ubuntu-24.04
+        platform: ${{ fromJSON(inputs.platform && inputs.platform != 'all' && format('["{0}"]', inputs.platform) || '["windows","linux","macos","android","quest","pico","steamframe"]') }}
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4

@@ -37,7 +37,8 @@ sources = Glob("*.cpp") + Glob("../core/*.cpp")
 if env["platform"] == "windows":
     env.Append(LIBS=["shell32", "ole32", "uuid", "mpr"])
 elif env["platform"] == "macos":
-    env.Append(FRAMEWORKS=["CoreFoundation"])
+    # godot-cpp's shared library command uses LINKFLAGS on macOS.
+    env.Append(LINKFLAGS=["-framework", "CoreFoundation"])
 target = "../../addons/vrplayer_core/bin/vrplayer_core{}{}".format(env["suffix"], env["SHLIBSUFFIX"])
 library = env.SharedLibrary(target=target, source=sources)
 Default(library)
