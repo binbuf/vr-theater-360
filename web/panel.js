@@ -33,6 +33,11 @@ window.VRPanel = (() => {
     </style>
     <strong role="status" hidden></strong>
     <span id="controllers" role="status" hidden></span>
+    <div id="desktop-picker" hidden>
+      <p>Choose a local file to open in your headset.</p>
+      <button id="choose" class="primary">Choose file</button>
+      <button id="cancel-picker">Cancel</button>
+    </div>
     <button id="xr" class="primary" hidden>Enter VR</button>
     <button id="help" aria-haspopup="dialog">Help</button>
     <dialog id="start" aria-labelledby="start-title">
@@ -66,6 +71,7 @@ window.VRPanel = (() => {
   const get = selector => root.querySelector(selector);
   const xr = get('#xr'), help = get('#help'), dialog = get('#player-help');
   const start = get('#start'), controllers = get('#controllers');
+  const picker = get('#desktop-picker');
   const status = get('strong'), availability = get('#availability');
   const canvas = document.getElementById('canvas');
   const edge = /Edg\//.test(navigator.userAgent);
@@ -187,6 +193,17 @@ window.VRPanel = (() => {
       probe();
     },
     cameraHelp(message) { show(message,true); },
+    requestPicker(open,cancel) {
+      if (!active) return cancel();
+      picker.hidden = false;
+      const finish = callback => {
+        picker.hidden = true;
+        get('#choose').onclick = get('#cancel-picker').onclick = null;
+        callback();
+      };
+      get('#choose').onclick = () => finish(open);
+      get('#cancel-picker').onclick = () => finish(cancel);
+    },
     tracking(left,right) {
       controllers.textContent = left && right ? 'Both controllers tracked' :
         left ? 'Left controller tracked' : right ? 'Right controller tracked' :
@@ -208,6 +225,7 @@ window.VRPanel = (() => {
       return !hidden;
     },
     finish(error) {
+      if (!picker.hidden) get('#cancel-picker').click();
       session?.removeEventListener('inputsourceschange',syncSources);
       session = null;
       active = pending = false;

@@ -10,7 +10,11 @@ Retain each user-selected File for the session. The virtual filesystem holds onl
 
 Use two VideoDecoders, a bounded presentation queue and a Web Audio clock. Seek from a common keyframe. Invalidate the old queue on seek or close and release decoded surfaces. Upload matching pairs through WebGL directly into Godot-owned textures. Godot 4.8 exposes native texture identifiers but has no built-in VideoFrame upload. The scoped JavaScriptBridge adapter resolves these through the export's Emscripten texture table. Retest this interface when changing export templates.
 
-The shader samples browser-converted RGB and uses the same sphere projection, horizon, zoom and narrow join as native playback. Per-frame luma matching and first-pair calibration refinement remain native features. Reading back both full-size GPU images for CPU matching would defeat the direct texture upload path. Browser support for OSV and ordinary MP4/WebM remains separate work. [ADR-0007](0007-browser-vr.md) adds WebXR sessions and camera playback help.
+The original factory-only alignment left visible steps along X4 edges. Refine X4 lens parameters on the first displayed pair with the shared C++ search and a one-time 960 × 960 RGB preview of each lens. Use those same parameters for profile locations and full-resolution rendering.
+
+For each displayed X4 or MAX pair, gather two luma profiles from the uploaded textures in one WebGL point draw. Read only a 33 × 384 RGBA8 strip (50,688 bytes) into the shared [seam matcher](0005-direct-camera-playback.md#seam-correction). Pass the resulting field to Godot in one packed array. Clear matching history on seek and free the adapter-owned GL resources and WASM matcher on close. The synchronous read keeps corrections paired to their frame and can stall the render thread. Measure headset pacing separately. The shader applies exposure to all RGB channels on Web and to luma on native. The display textures retain the full coded dimensions.
+
+Browser support for OSV and ordinary MP4/WebM remains separate work. [ADR-0007](0007-browser-vr.md) adds WebXR sessions and camera playback help.
 
 ## Verification
 

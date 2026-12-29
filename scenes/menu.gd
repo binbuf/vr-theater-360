@@ -133,6 +133,7 @@ var _recents: PackedStringArray = PackedStringArray()
 var _last_folder: String = ""
 var _pick_button: Button
 var _pick_callback: Object
+var _picker_notice: PanelContainer
 var _import_file: FileAccess
 var _import_path: String = ""
 var _import_size: int = 0
@@ -244,6 +245,8 @@ func _build_ui() -> void:
 	_build_tabs(root_box)
 	_build_pages(root_box)
 	_build_footer(root_box)
+	if CoreBridge.is_web():
+		_build_picker_notice()
 
 	_exit_dialog = ConfirmationDialog.new()
 	_exit_dialog.name = "ExitDialog"
@@ -290,6 +293,27 @@ func _build_header(parent: VBoxContainer) -> void:
 
 func set_web_xr(active: bool) -> void:
 	_exit_button.visible = active
+	if not active:
+		_picker_notice.hide()
+
+
+func _build_picker_notice() -> void:
+	# The browser's native chooser and DOM overlays are outside both XR views.
+	_picker_notice = PanelContainer.new()
+	_picker_notice.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_picker_notice.add_theme_stylebox_override("panel", _style(INK_SOFT, 20, GOLD))
+	_picker_notice.hide()
+	add_child(_picker_notice)
+	var lines := VBoxContainer.new()
+	lines.alignment = BoxContainer.ALIGNMENT_CENTER
+	lines.add_theme_constant_override("separation", 30)
+	_picker_notice.add_child(lines)
+	var title := _label("Choose a file on your desktop", 58, GOLD)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lines.add_child(title)
+	var body := _label("Switch to your desktop or take off your headset.\nChoose a file or cancel to return to VR.", 40)
+	body.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	lines.add_child(body)
 
 
 func _build_tabs(parent: VBoxContainer) -> void:
@@ -837,6 +861,8 @@ func _show_tab(index: int) -> void:
 
 
 func back() -> bool:
+	if _picker_notice != null and _picker_notice.visible:
+		return true
 	if _clear_history_dialog.visible:
 		_clear_history_dialog.hide()
 		return true
@@ -859,7 +885,7 @@ func open_files_tab() -> void:
 
 
 func is_dialog_open() -> bool:
-	return _exit_dialog.visible or _clear_history_dialog.visible
+	return _exit_dialog.visible or _clear_history_dialog.visible or (_picker_notice != null and _picker_notice.visible)
 
 
 func set_input_hint(text: String) -> void:
@@ -1049,16 +1075,27 @@ func _pick_web_file() -> void:
 	_pick_callback = js.call("create_callback", _receive_web_file)
 	_pick_button.disabled = true
 	_browser_error.text = ""
-	bridge.pickFile("." + ",.".join(extensions), _pick_callback)
+	if _exit_button.visible:
+		_picker_notice.show()
+		# Submit the notice before a modal OS dialog can suspend XR frames.
+		await RenderingServer.frame_post_draw
+		await get_tree().process_frame
+		if not _picker_notice.visible:
+			_pick_button.disabled = false
+			return
+	bridge.pickFile("." + ",.".join(extensions), _pick_callback, _picker_notice.visible)
 
 
 func _receive_web_file(args: Array) -> void:
+	if _picker_notice.visible:
+		_picker_notice.hide()
 	match str(args[0]):
 		"open", "camera":
 			var filename := str(args[1]).get_file().validate_filename()
 			var camera: bool = str(args[0]) == "camera"
 			_import_size = 1 if camera else int(args[2])
 			if _media_core.classify_path(filename, _preset()) == 0 or _import_size <= 0:
+				_pick_button.disabled = false
 				_browser_error.text = "Choose an image, OGV, X4 INSV or MAX .360."
 				return
 			_import_path = WEB_MEDIA.path_join(filename)
@@ -1093,6 +1130,8 @@ func _receive_web_file(args: Array) -> void:
 				var bytes: PackedByteArray = js.call("js_buffer_to_packed_byte_array", args[1])
 				_import_file.store_buffer(bytes)
 			return
+		"blocked":
+			_browser_error.text = "The browser blocked the file picker. Try Add file again."
 	_pick_button.disabled = false
 	if _import_path.is_empty():
 		return

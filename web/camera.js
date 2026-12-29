@@ -74,6 +74,142 @@ window.createCameraAdapter = function (Module) {
     }
   }
 
+  // Fetch a pair of luma profiles in a single 33 × 384 draw. Use Godot's
+  // uploaded textures, restoring its bindings before the headset draw.
+  class Overlap {
+    init(cal,frames) {
+      let preview = null;
+      if (cal) {
+        const ctx = new OffscreenCanvas(960,1920).getContext('2d',{willReadFrequently:true});
+        for (let i=0; i<2; ++i) ctx.drawImage(frames[i],0,i*960,960,960);
+        preview = ctx.getImageData(0,0,960,1920).data;
+      }
+      this.matcher = new Module.WebSeam();
+      const map = this.matcher.configure(cal,preview);
+      this.width = map.width;
+      this.rows = map.rows;
+      this.pixels = new Uint8Array(map.width*map.rows*4);
+      const gl = GLctx;
+      this.program = gl.createProgram();
+      const attach = (type,source) => {
+        const shader = gl.createShader(type);
+        gl.shaderSource(shader,'#version 300 es\n'+source);
+        gl.compileShader(shader);
+        gl.attachShader(this.program,shader);
+        gl.deleteShader(shader);
+      };
+      attach(gl.VERTEX_SHADER,`
+        layout(location=0) in vec4 coords;
+        out vec4 uv;
+        void main() {
+          vec2 pixel = vec2(gl_VertexID % ${map.width},gl_VertexID / ${map.width});
+          gl_Position = vec4((pixel+0.5)*2.0/vec2(${map.width},${map.rows})-1.0,0,1);
+          gl_PointSize = 1.0;
+          uv = coords;
+        }`);
+      attach(gl.FRAGMENT_SHADER,`
+        precision highp float;
+        uniform highp sampler2D a, b;
+        in vec4 uv;
+        out vec4 color;
+        float strip(highp sampler2D lens,vec2 p) {
+          vec2 v = ${cal ? '(p.yx-0.5)*vec2(-0.005,0.005)' : 'vec2(0.0,4.0/1344.0)'};
+          vec3 rgb = textureLod(lens,p,0.0).rgb + textureLod(lens,p-v,0.0).rgb + textureLod(lens,p+v,0.0).rgb;
+          return dot(rgb,vec3(0.2126,0.7152,0.0722))/3.0;
+        }
+        void main() {
+          vec2 pair = ${cal ? 'vec2(strip(a,uv.xy),strip(b,uv.zw))' :
+            `gl_FragCoord.y < ${map.rows/2}.0 ? vec2(strip(a,uv.xy),strip(a,uv.zw)) :
+              vec2(strip(b,uv.xy),strip(b,uv.zw))`};
+          color = vec4(pair,0.0,1.0);
+        }`);
+      gl.linkProgram(this.program);
+      check(gl.getProgramParameter(this.program,gl.LINK_STATUS),gl.getProgramInfoLog(this.program));
+      const vao = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+      const buffer = gl.getParameter(gl.ARRAY_BUFFER_BINDING);
+      const render = gl.getParameter(gl.RENDERBUFFER_BINDING);
+      const draw = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+      const program = gl.getParameter(gl.CURRENT_PROGRAM);
+      try {
+        gl.useProgram(this.program);
+        gl.uniform1i(gl.getUniformLocation(this.program,'b'),1);
+        this.vao = gl.createVertexArray();
+        gl.bindVertexArray(this.vao);
+        this.buffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER,this.buffer);
+        gl.bufferData(gl.ARRAY_BUFFER,map.uv,gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0,4,gl.FLOAT,false,0,0);
+        this.target = gl.createRenderbuffer();
+        gl.bindRenderbuffer(gl.RENDERBUFFER,this.target);
+        gl.renderbufferStorage(gl.RENDERBUFFER,gl.RGBA8,map.width,map.rows);
+        this.fbo = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,this.fbo);
+        gl.framebufferRenderbuffer(gl.DRAW_FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.RENDERBUFFER,this.target);
+        check(gl.checkFramebufferStatus(gl.DRAW_FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE,'Camera overlap unavailable.');
+      } finally {
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,draw);
+        gl.bindRenderbuffer(gl.RENDERBUFFER,render);
+        gl.bindVertexArray(vao);
+        gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+        gl.useProgram(program);
+      }
+      return map;
+    }
+
+    sample(ids,reset) {
+      const gl = GLctx;
+      const program = gl.getParameter(gl.CURRENT_PROGRAM);
+      const vao = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
+      const draw = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING);
+      const read = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
+      const viewport = gl.getParameter(gl.VIEWPORT);
+      const mask = gl.getParameter(gl.COLOR_WRITEMASK);
+      const unit = gl.getParameter(gl.ACTIVE_TEXTURE);
+      const flags = [gl.SCISSOR_TEST,gl.BLEND,gl.DITHER].filter(f=>gl.isEnabled(f));
+      const textures = [];
+      try {
+        for (let i=0; i<2; ++i) {
+          gl.activeTexture(gl.TEXTURE0+i);
+          textures.push(gl.getParameter(gl.TEXTURE_BINDING_2D));
+          gl.bindTexture(gl.TEXTURE_2D,GL.textures[ids[i]]);
+        }
+        for (const f of flags) gl.disable(f);
+        gl.useProgram(this.program);
+        gl.bindVertexArray(this.vao);
+        gl.bindFramebuffer(gl.FRAMEBUFFER,this.fbo);
+        gl.colorMask(true,true,true,true);
+        gl.viewport(0,0,this.width,this.rows);
+        gl.drawArrays(gl.POINTS,0,this.width*this.rows);
+        gl.readPixels(0,0,this.width,this.rows,gl.RGBA,gl.UNSIGNED_BYTE,this.pixels);
+      } finally {
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER,draw);
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER,read);
+        gl.viewport(...viewport);
+        gl.colorMask(...mask);
+        gl.bindVertexArray(vao);
+        gl.useProgram(program);
+        for (const f of flags) gl.enable(f);
+        for (let i=0; i<textures.length; ++i) {
+          gl.activeTexture(gl.TEXTURE0+i);
+          gl.bindTexture(gl.TEXTURE_2D,textures[i]);
+        }
+        gl.activeTexture(unit);
+      }
+      return this.matcher.match(this.pixels,reset);
+    }
+
+    close() {
+      this.matcher?.delete();
+      const gl = GLctx;
+      gl.deleteFramebuffer(this.fbo);
+      gl.deleteRenderbuffer(this.target);
+      gl.deleteVertexArray(this.vao);
+      gl.deleteBuffer(this.buffer);
+      gl.deleteProgram(this.program);
+    }
+  }
+
   class Camera {
     constructor(path) {
       this.file = files.get(path);
@@ -144,8 +280,10 @@ window.createCameraAdapter = function (Module) {
     }
 
     close() {
+      if (this.closed) return;
       this.closed = true;
       this.dispose();
+      this.overlap?.close();
       if (this.context) this.context.close();
     }
 
@@ -302,7 +440,13 @@ window.createCameraAdapter = function (Module) {
         const h = this.max ? q.horizon.get(Math.floor(i/30)) : this.cal.horizon;
         const start = Math.min(h.length-9,9*(this.max ? i%30 : i));
         this.orientation = h.subarray(start,start+9);
-        upload([a,b],[q.video[0].get(i),q.video[1].get(i)]);
+        const ids = [a,b], frames = [q.video[0].get(i),q.video[1].get(i)];
+        if (!this.overlap) {
+          this.overlap = new Overlap();
+          this.lenses = this.overlap.init(this.cal || null,frames);
+        }
+        upload(ids,frames);
+        this.seam = this.overlap.sample(ids,q.first);
         for (const map of q.video) for (const [index,frame] of map) {
           if (index<=i) { frame.close(); map.delete(index); }
         }

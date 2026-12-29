@@ -9,12 +9,14 @@ var _rear: ImageTexture
 var _front_id: int
 var _rear_id: int
 var _configured: bool = false
+var _js: Object
 
 
 func open_camera(path: String, material: ShaderMaterial) -> void:
 	_material = material
-	var js: Object = Engine.get_singleton("JavaScriptBridge")
-	var bridge: Variant = js.call("get_interface", "VRPlayerBridge")
+	_js = Engine.get_singleton("JavaScriptBridge")
+	var bridge: Variant = _js.call("get_interface", "VRPlayerBridge")
+	_configured = false
 	_movie = bridge.openCamera(path)
 
 
@@ -50,9 +52,6 @@ func _configure() -> void:
 	_material.set_shader_parameter("rear_y", _rear)
 	_material.set_shader_parameter("browser_rgb", true)
 	_material.set_shader_parameter("camera_model", 1 if _movie.max else 0)
-	if not _movie.max:
-		_lens("0", _movie.cal.lens0)
-		_lens("1", _movie.cal.lens1)
 	_configured = true
 
 
@@ -65,6 +64,11 @@ func advance_camera() -> int:
 		_configure()
 	var status: int = int(_movie.tick(_front_id, _rear_id, 0.0 if volume_db <= -79.0 else volume_linear))
 	if status == 1:
+		if _movie.shown == 1 and not _movie.max:
+			_lens("0", _movie.lenses.lens0)
+			_lens("1", _movie.lenses.lens1)
+		var field: PackedByteArray = _js.call("js_buffer_to_packed_byte_array", _movie.seam)
+		_material.set_shader_parameter("seam_offsets", field.to_vector4_array())
 		_material.set_shader_parameter("horizon", _basis(_movie.orientation))
 	return status
 

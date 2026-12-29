@@ -184,52 +184,8 @@ inline const Seam& align_seam(SeamMatcher& matcher, const Recording& rec,
     });
 }
 
-// Fine-tune only small deviations around the X4 factory pose. A clipped
-// luma error limits the influence of nearby objects and differing exposure.
 inline void refine_lenses(Recording& rec, const AVFrame& front, const AVFrame& rear) {
-    const auto factory = rec.lenses;
-    const auto cost = [&]() {
-        double sum = 0;
-        for (int i = 0; i < 2048; ++i) {
-            const double a = i*std::numbers::pi/1024;
-            for (double z : {-0.025, 0.0, 0.025}) {
-                const Ray ray = Ray{std::cos(a), std::sin(a), z}.unit();
-                const auto a0 = rec.lenses[0].project(ray, 0);
-                const auto a1 = rec.lenses[1].project(ray, 1);
-                const double d = sample(front, 0, a0) - sample(rear, 0, a1);
-                sum += std::min(32.0, std::abs(d));
-            }
-        }
-        return sum;
-    };
-    const double initial = cost();
-    double best = initial;
-    for (const double step : {1.0, 0.4, 0.15}) {
-        for (const int key : {1, 3, 4, 7}) {
-            const auto start = rec.lenses;
-            auto chosen = start;
-            for (int j = -10; j <= 10; ++j) {
-                rec.lenses = start;
-                for (int i = 0; i < 2; ++i) {
-                    auto& l = rec.lenses[i];
-                    if (key == 1) {
-                        l.p[1] += 6*j*step;
-                        l.p[2] += 6*j*step;
-                    } else {
-                        l.p[key] += (key == 7 ? 0.06 : 3)*j*step*(i == 0 ? 1 : -1);
-                        l.orient();
-                    }
-                }
-                const double error = cost();
-                if (error < best) {
-                    best = error;
-                    chosen = rec.lenses;
-                }
-            }
-            rec.lenses = chosen;
-        }
-    }
-    if (best > initial*0.95) rec.lenses = factory;
+    refine_x4(rec.lenses,[&](Pixel p) { return sample(p.track ? rear : front,0,p); });
 }
 
 }  // namespace vrplayer::camera

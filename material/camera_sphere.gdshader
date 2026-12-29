@@ -82,6 +82,11 @@ vec3 max_tile(bool second, vec2 px, float start, float end) {
     return planes(second,px/size,chroma/size);
 }
 
+vec3 exposure_shift(float bias) {
+    // WebCodecs has converted luma to RGB already. Preserve neutral greys.
+    return browser_rgb ? vec3(bias) : vec3(bias,0.0,0.0);
+}
+
 vec3 max_eac(vec3 ray) {
     vec3 a = abs(ray);
     bool second = false;
@@ -113,15 +118,15 @@ vec3 max_eac(vec3 ray) {
     float delta = field.x;
     float d = x-656.0;
     float weight = 1.0-smoothstep(0.0,128.0,abs(d));
-    vec3 correction = vec3(weight*bias/510.0,0.0,0.0);
+    vec3 correction = exposure_shift(weight*bias/510.0);
     delta *= weight;
     vec2 px = vec2(start+x+delta,y);
     vec2 repeated = vec2(start+x+64.0-delta,y);
     d -= field.w;
-    if (d <= -1.25) return (max_tile(second,px,start,start+688.0)+correction);
-    if (d >= 1.25) return (max_tile(second,repeated,start+688.0,start+1376.0)-correction);
+    if (d <= -2.5) return (max_tile(second,px,start,start+688.0)+correction);
+    if (d >= 2.5) return (max_tile(second,repeated,start+688.0,start+1376.0)-correction);
     return mix((max_tile(second,px,start,start+688.0)+correction),
-               (max_tile(second,repeated,start+688.0,start+1376.0)-correction),smoothstep(-1.25,1.25,d));
+               (max_tile(second,repeated,start+688.0,start+1376.0)-correction),smoothstep(-2.5,2.5,d));
 }
 
 vec3 shifted(vec3 ray, vec2 delta) {
@@ -142,13 +147,13 @@ vec3 stitched(vec3 ray) {
     vec2 delta = field.xy;
     float bias = field.z;
     float weight = 1.0-smoothstep(0.0,0.16,abs(ray.z));
-    vec3 correction = vec3(weight*bias/510.0,0.0,0.0);
+    vec3 correction = exposure_shift(weight*bias/510.0);
     delta *= weight;
     float distance_to_cut = ray.z-field.w;
-    if (distance_to_cut >= 0.00125) return (lens(shifted(ray,delta),false)+correction);
-    if (distance_to_cut <= -0.00125) return (lens(shifted(ray,-delta),true)-correction);
+    if (distance_to_cut >= 0.0025) return (lens(shifted(ray,delta),false)+correction);
+    if (distance_to_cut <= -0.0025) return (lens(shifted(ray,-delta),true)-correction);
     return mix((lens(shifted(ray,delta),false)+correction),(lens(shifted(ray,-delta),true)-correction),
-               smoothstep(-0.00125,0.00125,-distance_to_cut));
+               smoothstep(-0.0025,0.0025,-distance_to_cut));
 }
 
 void fragment() {

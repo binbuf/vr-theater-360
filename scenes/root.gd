@@ -386,7 +386,7 @@ func _on_right_btn_pressed(btn: String) -> void:
 
 
 func on_vr_button_pressed(_hand: Node, button: String) -> void:
-	if OS.has_feature("web") and not _web_focused:
+	if OS.has_feature("web") and (not _web_focused or _is_menu_dialog_open()):
 		return
 	if button == "by_button":
 		_perform_action("menu_back")
@@ -406,6 +406,8 @@ func _perform_action(action_name: String) -> void:
 			else:
 				show_menu()
 		"menu_toggle":
+			if OS.has_feature("web") and _is_menu_dialog_open():
+				return
 			if is_menu_open():
 				hide_menu()
 			else:

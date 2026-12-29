@@ -46,8 +46,8 @@ struct Seam {
     static constexpr int rows = 384;
     static constexpr int tile_rows = rows / 4;
     static constexpr double pitch = 0.0025;
-    static constexpr double feather = 0.00125;
-    static constexpr double tile_feather = 1.25;
+    static constexpr double feather = 0.0025;
+    static constexpr double tile_feather = 2.5;
     static constexpr double arc = std::numbers::pi/rows;
     std::array<float, rows> offset{}, tangent{}, bias{}, cut{};
     static double at(const std::array<float,rows>& values, double row, int base, int count, bool wrap) {
@@ -123,6 +123,7 @@ class SeamMatcher {
         return solve(base,count,k);
     }
 public:
+    static constexpr int profile_size = 2*extent+1;
     void reset() { valid = false; }
     template<class Profiles>
     const Seam& match(bool max_layout, bool tangential, Profiles profiles) {
@@ -160,6 +161,10 @@ public:
                 k = previous[i][k];
             }
         }
+        const auto prior = [&](int row, float shift) {
+            const float drift = std::abs(history.offset[row]/unit-shift);
+            return 0.18f*std::abs(shift) + (valid ? std::min(4.0f,drift) : 0.0f);
+        };
         for (int row=0; row<Seam::rows; ++row) {
             const auto& left = front[!tangential ? row : (2*row+arc_steps[row]+samples)%samples];
             const auto& right = rear[!tangential ? row : (2*row-arc_steps[row]+samples)%samples];
@@ -168,16 +173,24 @@ public:
                 for (int n=0; n<=2*window; ++n)
                     cost += std::min(48.0f,std::abs(left[n+k]-right[n+2*radius-k]));
                 const float shift = float(k-radius);
-                costs[row][k] = cost/(2*window+1) + 0.18f*std::abs(shift);
-                if (valid) costs[row][k] += std::min(4.0f,std::abs(history.offset[row]/unit-shift));
+                costs[row][k] = cost/(2*window+1) + prior(row,shift);
             }
         }
         const int count = max_layout ? Seam::tile_rows : Seam::rows;
         for (int base=0; base<Seam::rows; base+=count) {
             int k = solve_strip(base,count);
             for (int i=base+count-1; i>=base; --i) {
-                const float shift = unit*(k-radius);
-                history.offset[i] = valid ? std::lerp(history.offset[i],shift,0.45f) : shift;
+                // Interpolate a local minimum. Snapping to whole steps moves
+                // opposing X4 edges by over six output pixels at a time.
+                float step = float(k-radius);
+                if (k>0 && k<states-1) {
+                    const float center = costs[i][k]-prior(i,step);
+                    const float a = costs[i][k-1]-prior(i,step-1)-center;
+                    const float b = costs[i][k+1]-prior(i,step+1)-center;
+                    if (a>0 && b>0 && a+b>2) step += 0.5f*(a-b)/(a+b);
+                }
+                const float shift = unit*step;
+                history.offset[i] = valid ? std::lerp(history.offset[i],shift,0.35f) : shift;
                 k = previous[i][k];
             }
         }
@@ -231,8 +244,10 @@ public:
                     const float error = read(a,x+shift)-read(b,x-shift)+history.bias[row];
                     cost += (j==0 ? 0.5f : 0.25f)*std::min(std::abs(error),80.0f);
                 }
-                costs[row][k] = cost + 0.32f*std::abs(float(d));
-                if (valid) costs[row][k] += 0.8f*std::abs(float(d)-history.cut[row]/unit);
+                // Favour a stationary join. A low-error but wandering cut
+                // makes occluded objects pop from one lens to the other.
+                costs[row][k] = cost + 1.5f*std::abs(float(d)) + 0.3f*d*d;
+                if (valid) costs[row][k] += 2.0f*std::abs(float(d)-history.cut[row]/unit);
             }
         }
         for (int base=0; base<Seam::rows; base+=count) {
@@ -240,7 +255,8 @@ public:
             for (int i=base+count-1; i>=base; --i) {
                 const float cut = unit*(k-radius);
                 const float limit = unit*(extent-2)-std::abs(history.offset[i]);
-                history.cut[i] = std::clamp(valid ? std::lerp(history.cut[i],cut,0.5f) : cut,-limit,limit);
+                const float motion = std::clamp((cut-history.cut[i])*0.25f,-unit/4,unit/4);
+                history.cut[i] = std::clamp(valid ? history.cut[i]+motion : cut,-limit,limit);
                 k = previous[i][k];
             }
         }
@@ -359,6 +375,55 @@ struct Lens {
                 1919.5 + scale*(p[2]*v + p[4] - 3000), track};
     }
 };
+
+// Fine-tune only small deviations around the X4 factory pose. A clipped
+// luma error limits the influence of nearby objects and differing exposure.
+template<class Sample>
+inline void refine_x4(std::array<Lens,2>& lenses, Sample sample) {
+    const auto factory = lenses;
+    const auto cost = [&]() {
+        double sum = 0;
+        for (int i = 0; i < 2048; ++i) {
+            const double a = i*std::numbers::pi/1024;
+            for (double z : {-0.025, 0.0, 0.025}) {
+                const Ray ray = Ray{std::cos(a), std::sin(a), z}.unit();
+                const auto a0 = lenses[0].project(ray, 0);
+                const auto a1 = lenses[1].project(ray, 1);
+                const double d = sample(a0) - sample(a1);
+                sum += std::min(32.0, std::abs(d));
+            }
+        }
+        return sum;
+    };
+    const double initial = cost();
+    double best = initial;
+    for (const double step : {1.0, 0.4, 0.15}) {
+        for (const int key : {1, 3, 4, 7}) {
+            const auto start = lenses;
+            auto chosen = start;
+            for (int j = -10; j <= 10; ++j) {
+                lenses = start;
+                for (int i = 0; i < 2; ++i) {
+                    auto& l = lenses[i];
+                    if (key == 1) {
+                        l.p[1] += 6*j*step;
+                        l.p[2] += 6*j*step;
+                    } else {
+                        l.p[key] += (key == 7 ? 0.06 : 3)*j*step*(i == 0 ? 1 : -1);
+                        l.orient();
+                    }
+                }
+                const double error = cost();
+                if (error < best) {
+                    best = error;
+                    chosen = lenses;
+                }
+            }
+            lenses = chosen;
+        }
+    }
+    if (best > initial*0.95) lenses = factory;
+}
 
 template<class Model>
 inline Footprint dual_lens(Ray ray, const std::array<Model, 2>& lenses, const Seam& seam) {

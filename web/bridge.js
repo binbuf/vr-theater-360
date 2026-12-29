@@ -78,7 +78,7 @@
       ...(typeof window === "undefined" ? {} : window.createCameraAdapter(Module)),
       // Flat Godot decoders read a temporary file in the page's virtual FS.
       // Transfer bounded chunks without retaining another whole-file buffer.
-      pickFile: function (accept, receive) {
+      pickFile: function (accept, receive, immersive) {
         const picker = document.createElement("input");
         picker.type = "file";
         picker.accept = accept;
@@ -103,7 +103,22 @@
             receive("error", String(error));
           }
         };
-        picker.click();
+        const open = () => {
+          // click() can silently ignore a controller gesture. showPicker
+          // reports a missing activation so the desktop can supply one.
+          if (picker.showPicker) picker.showPicker();
+          else if (navigator.userActivation?.isActive === false)
+            throw new DOMException("Click required", "NotAllowedError");
+          else picker.click();
+        };
+        try {
+          open();
+        } catch (error) {
+          if (!immersive || error.name !== "NotAllowedError") return receive("blocked");
+          window.VRPanel.requestPicker(() => {
+            try { open(); } catch { receive("blocked"); }
+          }, picker.oncancel);
+        }
       },
       createCore: function () {
         return makeHandle(cores, new Module.PlayerBridge());

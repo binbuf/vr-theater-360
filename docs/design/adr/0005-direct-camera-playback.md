@@ -32,7 +32,9 @@ Estimate disparity from the original luma planes on the decode worker. Compare s
 
 For X4 and MAX, average three lines across each strip before comparing profiles. Smooth the disparity over a shorter distance than exposure to preserve local depth changes. A second path search moves the transition toward pixels where aligned luma agrees. Penalize distance from the centre, changes along the join and movement from the previous frame. Constrain the path and shift together to keep the feather inside the available overlap. This cannot reconstruct a surface hidden from one lens.
 
-Publish the field with the corresponding frame pair. Interpolate it in camera coordinates, warp the views symmetrically and taper the correction away from the join. The dual-lens smooth transition spans about 0.14° (3.1 pixels at 7680 pixels per turn). MAX uses 2.5 tile pixels. The offline exporter uses the same matcher and projection rules. This is a bounded approximation. Near objects, occlusions, exposure changes and fast motion can still leave a step or local distortion.
+The initial 0.14° transition and freely moving cut made the join more visible in playback despite lower average luma error. Interpolate a well-defined radial minimum between samples, keep the cut close to centre and limit its motion to a quarter profile step per frame, subject to the overlap bounds. A strong obstruction can still move the join. Measure movement across frames alongside the brightness difference between lenses.
+
+Publish the field with the corresponding frame pair. Interpolate it in camera coordinates, warp the views symmetrically and taper the correction away from the join. The dual-lens smooth transition spans about 0.29° (6.1 pixels at 7680 pixels per turn). MAX uses 5 tile pixels. The offline exporter uses the same matcher and projection rules. Near objects, occlusions, exposure changes and fast motion can still leave a step or local distortion.
 
 ## Texture transport and projection
 

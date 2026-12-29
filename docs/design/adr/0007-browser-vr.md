@@ -16,8 +16,10 @@ Read session visibility on entry and changes. Pass hidden state to the existing 
 
 The monitor provides help for unavailable VR and camera playback. On HEVC rejection show the coded size and graphics setup instructions. A site cannot change driver or browser flags. Defer camera troubleshooting on the monitor until an active session ends.
 
+**Files → Add file** submits a notice to both eyes before requesting the OS file chooser, which can suspend XR rendering. The chooser itself belongs to the desktop. Keep the notice visible until selection, cancellation, failure or session exit. If the browser requires a new user activation, show **Choose file** and **Cancel** on the monitor and reuse the pending selection request.
+
 ## Verification boundary
 
 The exported player test simulates a browser XR runtime in Chrome. It checks an already available runtime, device changes, permission rejection, red and blue VR180 eye pixels through the WebGL layer, initial and changing visibility, preconnected and replaced controllers, pose loss, rendered remote pixels, event-only selection, left-only analog input, local reference space fallback, all exit paths and flat rendering after exit. Separate tests run ordinary browser playback and local camera fixtures. No real device access or system permission prompt is simulated by the application itself.
 
-Physical headset fit, controller mapping, actual wear events, performance, browser-specific layer support and simultaneous high-resolution HEVC decode in VR require hardware validation. Load files before entering VR because a browser file chooser can interrupt immersive presentation.
+The browser test also checks the desktop click fallback and samples both eyes while the chooser is pending and after cancellation. Physical headset fit, controller mapping, actual wear events, performance, browser-specific layer support and simultaneous high-resolution HEVC decode in VR require hardware validation.

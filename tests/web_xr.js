@@ -63,7 +63,7 @@ function installRuntime() {
     session.requestAnimationFrame = cb => requestAnimationFrame(time=>{
       if (session.ended) return;
       cb(time,frame);
-      if (xr.rightView && (!xr.stereo || session.sample)) {
+      if (xr.rightView && (!xr.stereo || session.sample || session.inspectMenu)) {
         const gl=document.getElementById('canvas').getContext('webgl2');
         const binding=gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
         gl.bindFramebuffer(gl.READ_FRAMEBUFFER,null);
@@ -71,6 +71,18 @@ function installRuntime() {
         gl.readPixels(160,160,1,1,gl.RGBA,gl.UNSIGNED_BYTE,left);
         gl.readPixels(480,160,1,1,gl.RGBA,gl.UNSIGNED_BYTE,right);
         xr.stereo ||= left[0]>240 && left[2]<15 && right[0]<15 && right[2]>240;
+        if (session.inspectMenu) {
+          // The gold title sits below the tab row and spans both eyes.
+          session.title = [160,480].map(x=>{
+            const pixels = new Uint8Array(110*14*4);
+            gl.readPixels(x-55,148,110,14,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+            let gold = 0;
+            for (let i=0; i<pixels.length; i+=4)
+              if (pixels[i]>100 && pixels[i+1]>80 && pixels[i]-pixels[i+2]>35) ++gold;
+            return gold;
+          });
+          session.inspectMenu = false;
+        }
         if (session.sample) {
           const pixel = new Uint8Array(4);
           gl.readPixels(...session.sample,1,1,gl.RGBA,gl.UNSIGNED_BYTE,pixel);
@@ -190,8 +202,35 @@ async function checkXR(page,shot) {
     s.change([hand],s.inputSources);
   });
   await tracked('Right');
+  // Simulate a browser that does not grant activation to a tracked pointer.
   await page.evaluate(()=>{
     const s=navigator.xr.current;
+    Object.assign(s.inputSources[0].targetRaySpace,{x:-0.52,y:0.035});
+    const original=HTMLInputElement.prototype.showPicker;
+    HTMLInputElement.prototype.showPicker=function() {
+      HTMLInputElement.prototype.showPicker=original;
+      throw new DOMException('Desktop click required','NotAllowedError');
+    };
+    s.input('selectstart',s.inputSources[0]);
+    s.input('selectend',s.inputSources[0]);
+  });
+  await page.locator('#choose').waitFor({timeout:5000});
+  const chooser = page.waitForEvent('filechooser',{timeout:5000});
+  await page.locator('#choose').click();
+  const dialog = await chooser;
+  const title = async () => {
+    await page.evaluate(()=>navigator.xr.current.inspectMenu=true);
+    await page.waitForFunction(()=>!navigator.xr.current.inspectMenu,null,{timeout:4000});
+    return page.evaluate(()=>navigator.xr.current.title);
+  };
+  assert.ok((await title()).every(n=>n>20),'Missing file picker notice in VR');
+  await dialog.element().evaluate(input=>input.dispatchEvent(new Event('cancel')));
+  await page.waitForTimeout(450);
+  assert.ok((await title()).every(n=>n<20),'File picker notice remained after cancel');
+  console.log('Desktop activation fallback, stereo file chooser notice and cancellation');
+  await page.evaluate(()=>{
+    const s=navigator.xr.current;
+    Object.assign(s.inputSources[0].targetRaySpace,{x:0.69,y:0.26});
     s.input('selectstart',s.inputSources[0]);
     s.input('selectend',s.inputSources[0]);
   });

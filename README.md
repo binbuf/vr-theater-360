@@ -179,8 +179,8 @@ a temporary key unless signing secrets are configured. Switching keys requires r
 
 ## Playback quality
 
-Direct camera playback uses both full-resolution tracks. The native decoder aligns detail on each side of the
-join and blends a narrow strip. Nearby objects and fast motion can still cause a visible step.
+Direct camera playback uses both full-resolution tracks. Native and browser playback align detail on each
+side of the join and blend a narrow strip. Nearby objects and fast motion can still cause a visible step.
 For Osmo 10-bit footage, use Forward+ to retain the source precision in the uploaded textures.
 Compatibility and MP4 export use 8-bit samples. See [fidelity limits](docs/design/media-access.md#direct-camera-playback).
 
@@ -194,6 +194,8 @@ Compatibility and MP4 export use 8-bit samples. See [fidelity limits](docs/desig
   menu is closed.
 - **Menu navigation:** point with the mouse or either VR controller; grip switches the pointer
   hand; trigger selects. See [player controls](docs/design/player.md) for the full reference.
+- **Add file in WebXR** opens the desktop file picker. Switch to your desktop or take off the
+  headset to select a file or cancel. Click **Choose file** on the monitor if the browser asks.
 
 ## Project docs
 
@@ -207,8 +209,8 @@ Compatibility and MP4 export use 8-bit samples. See [fidelity limits](docs/desig
 
 - WebXR requires a compatible browser and runtime. Physical headset validation is pending.
   Ordinary web MP4/WebM, OSV and MP4 export remain unavailable.
-  The web camera renderer uses factory calibration and a narrow blend. Adaptive seam correction
-  currently requires the native player.
+  Browser camera alignment reads a small overlap strip from the GPU per displayed pair.
+  Headset frame pacing depends on the browser and GPU.
 - Direct camera playback supports [specific dual-track layouts](docs/design/media-access.md#camera-imports)
   for X4 8K30, MAX H19 5.6K30 and normal-color Osmo 360 4K100. Use **Files → Open**.
   Both tracks must fit the decoder budget. If playback stutters, **Export to MP4** is optional

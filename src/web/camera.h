@@ -142,6 +142,103 @@ inline val camera_index(val input, bool max, double length) {
     return result;
 }
 
+inline val lens_uniforms(const std::array<Lens,2>& lenses) {
+    val result = val::object();
+    for (int i=0; i<2; ++i) {
+        const auto& l = lenses[i];
+        const auto& p = l.p;
+        const auto x=l.rotate({1,0,0},i), y=l.rotate({0,1,0},i), z=l.rotate({0,0,1},i);
+        const double data[]{x.x,x.y,x.z,y.x,y.y,y.z,z.x,z.y,z.z,
+            (2816+p[3]-4000-8000*i)/5632,(2816+p[4]-3000)/5632,p[1]/5632,p[2]/5632,
+            p[11],p[12],p[13],p[0],p[14],p[15]};
+        result.set(i ? "lens1" : "lens0",copy_array(data,std::size(data)));
+    }
+    return result;
+}
+
+// A static map of paired sample positions and a small per-frame luma strip.
+// The full-resolution decoder surfaces stay on the GPU.
+class WebSeam {
+    static constexpr int width = SeamMatcher::profile_size;
+    static constexpr int size = width*Seam::rows;
+    SeamMatcher matcher;
+    bool max_layout = false;
+    std::array<uint8_t,4*size> pixels{};
+    std::array<float,4*Seam::rows> field{};
+
+    static void refine(std::array<Lens,2>& lenses, val cal, val preview) {
+        constexpr int side = 960;
+        for (int i=0; i<2; ++i) {
+            auto& l = lenses[i];
+            val(emscripten::typed_memory_view(l.p.size(),l.p.data())).call<void>("set",cal[i ? "rear" : "front"]);
+            l.orient();
+        }
+        auto rgb = emscripten::convertJSArrayToNumberVector<uint8_t>(preview);
+        require(rgb.size()==8*side*side,"Invalid calibration preview");
+        std::vector<float> gray(2*side*side);
+        for (size_t i=0; i<gray.size(); ++i)
+            gray[i] = 0.2126f*rgb[4*i]+0.7152f*rgb[4*i+1]+0.0722f*rgb[4*i+2];
+        refine_x4(lenses,[&](Pixel p) {
+            const double x = std::clamp((p.x+0.5)/4-0.5,0.0,side-1.001);
+            const double y = std::clamp((p.y+0.5)/4-0.5,0.0,side-1.001);
+            const auto* row = gray.data()+(p.track*side+int(y))*side+int(x);
+            return std::lerp(std::lerp(row[0],row[1],x-int(x)),
+                             std::lerp(row[side],row[side+1],x-int(x)),y-int(y));
+        });
+    }
+public:
+    val configure(val cal, val preview) {
+        max_layout = cal.isNull();
+        std::array<Lens,2> lenses{};
+        if (!max_layout) refine(lenses,cal,preview);
+        val result = max_layout ? val::object() : lens_uniforms(lenses);
+        std::vector<float> uv(4*size);
+        for (int row=0; row<Seam::rows; ++row) {
+            const double angle = row*2*Seam::arc;
+            const Ray center{std::cos(angle),std::sin(angle),0};
+            for (int i=0; i<width; ++i) {
+                const int d = i-width/2;
+                auto* pair = uv.data()+4*(row*width+i);
+                if (max_layout) {
+                    const double x = (row/Seam::tile_rows%2 ? 2720 : 0)+656+std::clamp(d*2.,-31.5,31.5);
+                    const double y = (row%Seam::tile_rows)*1343./(Seam::tile_rows-1)+0.5;
+                    pair[0]=float(x/4096);
+                    pair[2]=float((x+64)/4096);
+                    pair[1]=pair[3]=float(y/1344);
+                } else {
+                    const Ray ray = Seam::shift(center,d*Seam::pitch);
+                    for (int t=0; t<2; ++t) {
+                        const Pixel p = lenses[t].project(ray,t);
+                        pair[2*t]=float((p.x+0.5)/3840);
+                        pair[2*t+1]=float((p.y+0.5)/3840);
+                    }
+                }
+            }
+        }
+        result.set("uv",copy_array(uv.data(),uv.size()));
+        result.set("width",width);
+        result.set("rows",Seam::rows);
+        return result;
+    }
+    val match(val samples, bool reset) {
+        if (reset) matcher.reset();
+        val(emscripten::typed_memory_view(pixels.size(),pixels.data())).call<void>("set",samples);
+        const Seam& seam = matcher.match(max_layout,false,[&](int row,auto& a,auto& b) {
+            const auto* p = pixels.data()+4*width*row;
+            for (int i=0; i<width; ++i) {
+                a[i]=p[4*i];
+                b[i]=p[4*i+1];
+            }
+        });
+        for (int i=0; i<Seam::rows; ++i) {
+            field[4*i]=seam.offset[i];
+            field[4*i+2]=seam.bias[i];
+            field[4*i+3]=seam.cut[i];
+        }
+        return val(emscripten::typed_memory_view(sizeof(field),reinterpret_cast<uint8_t*>(field.data())));
+    }
+};
+
 inline val camera_calibration(val metadata, val samples, unsigned frames) {
     val result = val::object();
     try {
@@ -152,15 +249,8 @@ inline val camera_calibration(val metadata, val samples, unsigned frames) {
             auto info = emscripten::convertJSArrayToNumberVector<uint8_t>(metadata);
             auto gyro = emscripten::convertJSArrayToNumberVector<uint8_t>(samples);
             rec.parse_x4(info,gyro);
-            for (int i=0; i<2; ++i) {
-                const auto& l = rec.lenses[i];
-                const auto& p = l.p;
-                const auto x=l.rotate({1,0,0},i), y=l.rotate({0,1,0},i), z=l.rotate({0,0,1},i);
-                const double data[]{x.x,x.y,x.z,y.x,y.y,y.z,z.x,z.y,z.z,
-                    (2816+p[3]-4000-8000*i)/5632,(2816+p[4]-3000)/5632,p[1]/5632,p[2]/5632,
-                    p[11],p[12],p[13],p[0],p[14],p[15]};
-                result.set(i ? "lens1" : "lens0",copy_array(data,std::size(data)));
-            }
+            result.set("front",copy_array(rec.lenses[0].p.data(),rec.lenses[0].p.size()));
+            result.set("rear",copy_array(rec.lenses[1].p.data(),rec.lenses[1].p.size()));
         } else {
             auto packet = emscripten::convertJSArrayToNumberVector<uint8_t>(samples);
             rec.read_gravity(packet);

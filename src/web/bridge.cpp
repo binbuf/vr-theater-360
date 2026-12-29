@@ -434,6 +434,10 @@ EMSCRIPTEN_BINDINGS(vrplayer_core) {
 
     function("cameraIndex", &vrplayer::camera::camera_index);
     function("cameraCalibration", &vrplayer::camera::camera_calibration);
+    class_<camera::WebSeam>("WebSeam")
+        .constructor<>()
+        .function("configure", &camera::WebSeam::configure)
+        .function("match", &camera::WebSeam::match);
     function("mediaPhotoTags", &media_photo_tags);
     function("mediaDetectFormat", &media_detect_format);
     function("mediaCapabilities", &media_capabilities);

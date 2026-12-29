@@ -723,6 +723,19 @@ void test_formats() {
     matcher.reset();
     const auto& clear = matcher.match(false,false,ramps);
     expect(clear.cut[0] == 0, "no previous cut after seek");
+    const auto& moving = matcher.match(false,false,obstruction);
+    expect(std::all_of(moving.cut.begin(),moving.cut.end(),[](float v) {
+        return std::abs(v) <= camera::Seam::pitch/4+1e-8;
+    }), "a one-frame obstruction cannot jump the lens join");
+    matcher.reset();
+    const auto& fractional = matcher.match(false,false,[](int,auto& a,auto& b) {
+        for (int i=0; i<int(a.size()); ++i) {
+            a[i]=4.0f*i;
+            b[i]=4.0f*(i+4.5f);
+        }
+    });
+    expect(fractional.offset.front()>2*camera::Seam::pitch &&
+           fractional.offset.front()<2.5*camera::Seam::pitch,"interpolate fractional radial disparity");
     const auto vr = detect_format("clip_VR180SBS.mp4", {}, 0, 0);
     expect(vr.projection == 1 && vr.stereo && vr.complete_hints, "combined VR180 prefix");
     expect(detect_format("tour_360LR.mp4", {}, 0, 0).complete_hints, "combined left-right");
