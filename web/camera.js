@@ -96,8 +96,10 @@ window.createCameraAdapter = function (Module) {
 
     async open() {
       check(this.file, 'Choose the recording again in Files.');
-      check(window.VideoDecoder && window.AudioDecoder && window.AudioContext,
-        'This browser needs WebCodecs with HEVC and AAC. Try Chrome or Edge with hardware acceleration.');
+      if (!window.VideoDecoder || !window.AudioDecoder || !window.AudioContext) {
+        window.VRPanel.cameraHelp('WebCodecs or Web Audio is unavailable in this browser.');
+        throw new Error('Camera playback needs WebCodecs and Web Audio. See Help for setup.');
+      }
       this.data = await index(this.file,this.max);
       if (this.closed) return;
       const {front,rear,frames,audio} = this.data;
@@ -111,8 +113,11 @@ window.createCameraAdapter = function (Module) {
       this.audioConfig = {codec:'mp4a.40.2', sampleRate:48000, numberOfChannels:2,
         description:new Uint8Array([0x11,0x90])};
       for (const config of this.videoConfigs) {
-        check((await VideoDecoder.isConfigSupported(config)).supported,
-          'HEVC unavailable. Enable hardware acceleration in Chrome or Edge, or use the desktop player.');
+        if (!(await VideoDecoder.isConfigSupported(config)).supported) {
+          if (this.closed) return;
+          window.VRPanel.cameraHelp('This browser cannot decode HEVC at '+config.codedWidth+' × '+config.codedHeight+' per lens.');
+          throw new Error('HEVC unavailable. Open Help for graphics settings or try the desktop player.');
+        }
       }
       check((await AudioDecoder.isConfigSupported(this.audioConfig)).supported,
         'This browser cannot decode the camera’s AAC audio.');
@@ -167,7 +172,10 @@ window.createCameraAdapter = function (Module) {
       const error = e=>{ if (q===this.queue) this.fail(e); };
       try {
         for (let side=0; side<2; ++side) {
-          const decoder = new VideoDecoder({error,output:frame=>{
+          const decoder = new VideoDecoder({error:e=>{
+            if (q===this.queue) window.VRPanel.cameraHelp('The HEVC decoder stopped. This recording needs two simultaneous decoders.');
+            error(e);
+          },output:frame=>{
             const config = this.videoConfigs[side];
             if (frame.displayWidth!==config.codedWidth || frame.displayHeight!==config.codedHeight) {
               frame.close();

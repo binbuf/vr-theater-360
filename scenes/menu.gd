@@ -140,6 +140,7 @@ const WEB_MEDIA := "/tmp/vrplayer"
 var _settings_loaded: bool = false
 # Dialog
 var _exit_dialog: ConfirmationDialog
+var _exit_button: Button
 
 
 func _ready() -> void:
@@ -275,12 +276,20 @@ func _build_header(parent: VBoxContainer) -> void:
 	header.add_child(_file_label)
 	_badge_label = _label("Ready", 26, GOLD)
 	header.add_child(_badge_label)
-	var exit_button := _button("Exit", Vector2(96, 64))
-	exit_button.pressed.connect(func() -> void: _exit_dialog.popup_centered(Vector2i(560, 260)))
-	header.add_child(exit_button)
+	_exit_button = _button("Exit VR" if CoreBridge.is_web() else "Exit", Vector2(96, 64))
+	if CoreBridge.is_web():
+		_exit_button.hide()
+		_exit_button.pressed.connect(exit_requested.emit)
+	else:
+		_exit_button.pressed.connect(func() -> void: _exit_dialog.popup_centered(Vector2i(560, 260)))
+	header.add_child(_exit_button)
 	var close_button := _button("Close", Vector2(112, 64))
 	close_button.pressed.connect(func() -> void: close_requested.emit())
 	header.add_child(close_button)
+
+
+func set_web_xr(active: bool) -> void:
+	_exit_button.visible = active
 
 
 func _build_tabs(parent: VBoxContainer) -> void:

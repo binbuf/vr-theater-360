@@ -11,6 +11,8 @@ config_version=5
 [application]
 
 config/name="vr-media-player"
+boot_splash/show_image=false
+boot_splash/bg_color=Color(0.058824, 0.066667, 0.082353, 1)
 run/main_scene="res://scenes/root.tscn"
 config/features=PackedStringArray("4.8")
 config/icon="res://icon.png"

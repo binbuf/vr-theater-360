@@ -49,7 +49,12 @@ var menu_hand: XRController3D = null
 var flatscreen_fps_mode_enabled: bool = false
 var _menu_transform_base: Transform3D
 var _menu: Control = null
-var _xr_interface: Object = null
+var _xr_interface: XRInterface
+var _web_panel: Variant
+var _web_callback: Variant
+var _web_center_pending := false
+var _primary_axis: StringName = &"primary"
+var _secondary_axis: StringName = &"secondary"
 
 var vr_menu_trigger := Switch.new()
 var vr_left_trigger := Switch.new()
@@ -139,35 +144,16 @@ func _ready() -> void:
 
 	# VR stuff
 	print("XR interfaces: ", XRServer.get_interfaces())
-	var interface: Object = XRServer.find_interface("OpenXR")
-	if interface != null and interface.call("is_initialized"):
-		print("OpenXR found")
-		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
-		get_viewport().use_xr = true
-
-		var flat_view := $FlatView as Camera3D
-		remove_child(flat_view)
-		flat_view.queue_free()
-		vr_stuff = load("res://scenes/vr_stuff.tscn").instantiate()
-		add_child(vr_stuff)
-		_use_vr = true
-		print("vr initialized")
-		Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
-
-		menu_hand = vr_stuff.get_node("XROrigin3D/RightHand") as XRController3D
-		if menu_hand != null:
-			menu_pointer = menu_hand.get_node("AimPointer") as MenuView.AimPointer
-			menu_view.pointer = menu_pointer
-		var left_hand := vr_stuff.get_node("XROrigin3D/LeftHand") as XRController3D
-		if left_hand != null:
-			left_hand.button_pressed.connect(_on_left_btn_pressed)
-		if menu_hand != null:
-			menu_hand.button_pressed.connect(_on_right_btn_pressed)
-		_xr_interface = interface
-		_setup_presence(interface)
+	if OS.has_feature("web"):
+		_setup_web()
 	else:
-		print("no OpenXR found: proceeding with flatscreen mode")
-		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED)
+		_xr_interface = XRServer.find_interface("OpenXR")
+		if _xr_interface != null and _xr_interface.is_initialized():
+			DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+			_activate_rig()
+			_setup_presence(_xr_interface)
+		else:
+			DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED)
 
 	_menu_transform_base = menu_view.transform
 	_menu = menu_view.get_node("SubViewport/Menu") as Control
@@ -178,7 +164,7 @@ func _ready() -> void:
 		_menu.connect("recenter_menu_requested", show_menu)
 		_menu.connect("recenter_home_requested", home.recenter)
 		_menu.connect("seat_selected", _change_room)
-		_menu.connect("exit_requested", func() -> void: get_tree().quit())
+		_menu.connect("exit_requested", _exit_player)
 	landing.seat_selected.connect(_change_room)
 	landing.open_requested.connect(_open_media)
 	landing.controls_requested.connect(show_menu)
@@ -189,6 +175,119 @@ func _ready() -> void:
 	home.select_room(0)
 	hide_menu()
 	print("root ready")
+
+
+func _activate_rig() -> void:
+	get_viewport().use_xr = true
+	flatscreen_fps_mode_enabled = false
+	vr_stuff = preload("res://scenes/vr_stuff.tscn").instantiate() as Node3D
+	add_child(vr_stuff)
+	(vr_stuff.get_node("XROrigin3D/XRCamera3D") as XRCamera3D).make_current()
+	_use_vr = true
+	print("vr initialized")
+	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+	menu_hand = vr_stuff.get_node("XROrigin3D/RightHand") as XRController3D
+	if menu_hand != null:
+		menu_pointer = menu_hand.get_node("AimPointer") as MenuView.AimPointer
+		menu_view.pointer = menu_pointer
+	var left_hand := vr_stuff.get_node("XROrigin3D/LeftHand") as XRController3D
+	if left_hand != null:
+		left_hand.button_pressed.connect(_on_left_btn_pressed)
+	if menu_hand != null:
+		menu_hand.button_pressed.connect(_on_right_btn_pressed)
+
+
+func _setup_web() -> void:
+	var js := Engine.get_singleton("JavaScriptBridge")
+	js.call("eval", FileAccess.get_file_as_string("res://web/panel.js"), true)
+	_web_panel = js.call("get_interface", "VRPanel")
+	_web_callback = js.call("create_callback", _web_action)
+	_xr_interface = XRServer.find_interface("WebXR")
+	if _xr_interface != null:
+		_xr_interface.set("session_mode", "immersive-vr")
+		_xr_interface.set("required_features", "local")
+		_xr_interface.set("optional_features", "local-floor")
+		_xr_interface.set("requested_reference_space_types", "local-floor,local")
+		_xr_interface.connect("session_started", _web_started)
+		_xr_interface.connect("session_failed", _web_failed)
+		_xr_interface.connect("session_ended", _web_ended)
+		_xr_interface.connect("visibility_state_changed", _web_visibility)
+		_xr_interface.connect("reference_space_reset", _web_recenter)
+		_primary_axis = &"thumbstick"
+		_secondary_axis = &"touchpad"
+	_web_panel.init(_web_callback, _xr_interface != null)
+
+
+func _web_action(args: Array) -> void:
+	match str(args[0]):
+		"enter":
+			if not _xr_interface.initialize():
+				_web_failed("WebXR initialization failed.")
+		"exit":
+			_exit_player()
+		"visibility":
+			_web_visibility()
+
+
+func _exit_player() -> void:
+	if not OS.has_feature("web"):
+		get_tree().quit()
+	elif _use_vr:
+		_xr_interface.uninitialize()
+		_web_ended()
+
+
+func _web_started() -> void:
+	_activate_rig()
+	_menu.call("set_web_xr", true)
+	landing.hide()
+	_web_visibility()
+	_web_recenter()
+
+
+func _web_recenter() -> void:
+	# Wait for the first tracked camera pose before placing the screen and menu.
+	_web_center_pending = true
+
+
+func _web_visibility() -> void:
+	if _use_vr:
+		var state := str(_xr_interface.get("visibility_state"))
+		video_node.set_presence(bool(_web_panel.visibility(state)))
+
+
+func _web_failed(message: String) -> void:
+	_web_panel.finish("Could not enter VR. Check headset access and site permissions, then try again. " + message)
+
+
+func _web_ended() -> void:
+	if not _use_vr:
+		return
+	_use_vr = false
+	_web_center_pending = false
+	# In Godot 4.8 disabling XR resets the viewport's view count but can
+	# leave its stereo framebuffer allocated. Resize while it still has two views.
+	var size := DisplayServer.window_get_size()
+	RenderingServer.viewport_set_size(get_viewport().get_viewport_rid(), size.x, size.y, 1)
+	get_viewport().use_xr = false
+	menu_view.cancel_pointer()
+	menu_view.pointer = null
+	_menu.call("set_web_xr", false)
+	menu_pointer = null
+	menu_hand = null
+	if volume_indicator.get_parent() != self:
+		volume_indicator.reparent(self, false)
+		volume_indicator.hide()
+	vr_stuff.queue_free()
+	vr_stuff = null
+	($FlatView as Camera3D).make_current()
+	video_node.set_presence(true)
+	video_node.recenter_view()
+	if is_menu_open():
+		show_menu()
+	else:
+		hide_menu()
+	_web_panel.finish("")
 
 
 func _setup_presence(interface: Object) -> void:
@@ -218,7 +317,7 @@ func on_vr_button_pressed(_hand: Node, button: String) -> void:
 	if button == "by_button":
 		_perform_action("menu_back")
 		return
-	if button in ["menu_button", "select_button"]:
+	if button in ["menu_button", "select_button"] or (OS.has_feature("web") and button == "thumbstick_click"):
 		_perform_action("menu_toggle")
 		return
 	if button == "ax_button":
@@ -255,7 +354,7 @@ func _get_scrub_axis() -> float:
 	var axis := 0.0
 	if vr_stuff != null:
 		for hand in [vr_stuff.get_node("XROrigin3D/LeftHand"), vr_stuff.get_node("XROrigin3D/RightHand")]:
-			for action in ["primary", "secondary"]:
+			for action: StringName in [_primary_axis, _secondary_axis]:
 				var v: Vector2 = hand.get_vector2(action)
 				if absf(v.x) > SCRUB_AXIS_DEADZONE and absf(v.x) > absf(axis):
 					axis = v.x
@@ -277,6 +376,11 @@ func _is_menu_dialog_open() -> bool:
 
 
 func _process(delta: float) -> void:
+	if _web_center_pending and _use_vr:
+		_web_center_pending = false
+		video_node.recenter_view()
+		if is_menu_open() or video_node.current_file.is_empty():
+			show_menu()
 	var scrub_axis := 0.0
 	if not is_menu_open():
 		scrub_axis = _get_scrub_axis()
@@ -289,8 +393,8 @@ func _process(delta: float) -> void:
 		var ts := 0.1
 		var left_hand := vr_stuff.get_node("XROrigin3D/LeftHand") as XRController3D
 		var right_hand := vr_stuff.get_node("XROrigin3D/RightHand") as XRController3D
-		var left_joystick: Vector2 = left_hand.get_vector2("primary")
-		var right_joystick: Vector2 = right_hand.get_vector2("primary")
+		var left_joystick: Vector2 = left_hand.get_vector2(_primary_axis)
+		var right_joystick: Vector2 = right_hand.get_vector2(_primary_axis)
 
 		vr_left_trigger.update(left_hand.get_float("trigger") > ts)
 		vr_right_trigger.update(right_hand.get_float("trigger") > ts)
@@ -328,7 +432,7 @@ func _process(delta: float) -> void:
 
 
 func _pulse(hand: XRController3D, amplitude: float) -> void:
-	if hand == null or amplitude <= 0.0:
+	if hand == null or amplitude <= 0.0 or OS.has_feature("web"):
 		return
 	hand.trigger_haptic_pulse("haptic", 0.0, clampf(amplitude, 0.0, 1.0), 0.05, 0.0)
 

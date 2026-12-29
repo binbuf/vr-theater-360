@@ -26,8 +26,8 @@ It uses OpenXR on supported headsets and falls back to desktop mode when no VR d
   favorites, history, hidden-file toggle and playlist previous/next. Settings persist locally.
 - **Playback controls** — tap/hold ±30 s seeking with acceleration, scrub bar, silent paused-seek
   previews, 0–100% volume with mute, loop, and optional auto-pause when the headset is removed.
-- **WASM and Web** — the same C++ core compiles to WebAssembly for a flat browser build with local
-  file loading. GitHub Actions builds and deploys the Web build to GitHub Pages.
+- **WASM and Web** — the same C++ core compiles to WebAssembly for local browser playback
+  and optional WebXR sessions. GitHub Actions builds and deploys the Web build to GitHub Pages.
 
 ### Formats
 
@@ -150,7 +150,15 @@ press Space to pause, and use the arrow keys to seek.
 Camera playback needs WebGL 2 and WebCodecs with two simultaneous HEVC decoders and AAC.
 Use a current Chrome or Edge browser with hardware acceleration enabled. Codec availability
 depends on the GPU, drivers and OS. Images and Theora video still use browser memory proportional
-to file size. Reload clears the session.
+to file size. Reload clears the session. Open **Help** for troubleshooting. On Windows, if
+HEVC fails despite graphics acceleration, check `chrome://flags/#use-angle` or
+`edge://flags/#use-angle`, select **Default** instead of D3D11 WARP and relaunch.
+
+On HTTPS or localhost the player checks for immersive VR at launch and on device changes.
+Open your media, choose **Enter VR** and approve the browser request. **Help → Check again**
+rechecks availability. The monitor shows session status and **Exit VR**. A hidden headset
+session pauses playback by default if the runtime reports it. The browser cannot determine
+whether you are wearing a headset before entering VR. See [browser VR](docs/design/adr/0007-browser-vr.md).
 
 ### Releases
 
@@ -195,7 +203,8 @@ Compatibility and MP4 export use 8-bit samples. See [fidelity limits](docs/desig
 
 ### Current limitations
 
-- Web is flat screen only. WebXR, ordinary MP4/WebM, OSV and MP4 export remain unavailable.
+- WebXR requires a compatible browser and runtime. Physical headset validation is pending.
+  Ordinary web MP4/WebM, OSV and MP4 export remain unavailable.
   The web camera renderer uses factory calibration and a narrow blend. Adaptive seam correction
   currently requires the native player.
 - Direct camera playback supports [specific dual-track layouts](docs/design/media-access.md#camera-imports)

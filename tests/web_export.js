@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const {PNG} = require('pngjs');
 const path = require('node:path');
 const http = require('node:http');
+const {installRuntime,checkPanel,checkXR} = require('./web_xr.js');
 const dir = path.resolve(process.argv[2] || 'build/web/release');
 const server = http.createServer((req,res) => {
   const file = path.basename(new URL(req.url, 'http://localhost').pathname);
@@ -20,7 +21,7 @@ const server = http.createServer((req,res) => {
   const screenshots = 'build/browser-tests';
   fs.mkdirSync(screenshots,{recursive:true});
   page.on('console', msg => {
-    if (msg.type()==='error' || /SCRIPT ERROR|WARNING:|ERROR:/.test(msg.text())) errors.push(msg.text());
+    if (msg.type()==='error' || /SCRIPT ERROR|WARNING:|ERROR:|GL_INVALID|GL_OUT_OF_MEMORY/.test(msg.text())) errors.push(msg.text());
   });
   page.on('pageerror',e=>errors.push(e.message));
   page.on('request',request=>{
@@ -31,10 +32,12 @@ const server = http.createServer((req,res) => {
   const wait = ms => page.waitForTimeout(ms);
   const click = async(x,y)=>{await page.mouse.move(x,y);await wait(280);await page.mouse.down();await wait(320);await page.mouse.up();await wait(550)};
   try {
-    await page.goto('http://127.0.0.1:'+server.address().port+'/player/index.html');
+    const launch = await page.goto('http://127.0.0.1:'+server.address().port+'/player/index.html');
+    if (!(await launch.text()).includes('class="show-image--false')) throw Error('Launch image enabled');
     await page.waitForFunction(()=>window.VRPlayerBridge?.ready,null,{timeout:18000});
     await wait(2200);
     await shot("landing");
+    await checkPanel(page,shot);
     await click(780,665); // Open media
     await shot("menu");
     // Observe real Godot backend feedback without substituting a decoder.
@@ -125,6 +128,12 @@ const server = http.createServer((req,res) => {
       await wait(900);
       await shot("after"+kind);
     }
+    await page.addInitScript(installRuntime);
+    await page.reload();
+    await page.waitForFunction(()=>window.VRPlayerBridge?.ready);
+    await wait(1600);
+    await click(780,665);
+    await shot('reloaded');
     const pattern = new PNG({width:384, height:192});
     for (let y=0; y<pattern.height; ++y) {
       for (let x=0; x<pattern.width; ++x) {
@@ -141,11 +150,10 @@ const server = http.createServer((req,res) => {
       if (preview.data[p]<240 || preview.data[p+2]>15) throw Error('Wrong VR180 eye or projection at x='+x);
     }
     console.log('VR180 SBS left eye fills the view');
-    await page.reload();
-    await page.waitForFunction(()=>window.VRPlayerBridge?.ready);
-    await wait(1600);
-    await click(780,665);
-    await shot('reloaded');
+    await checkXR(page,shot);
+    await wait(700);
+    const flat = PNG.sync.read(await shot('after-xr'));
+    if (flat.data[(360*flat.width+640)*4]<240) throw Error('Flat camera not restored');
   } finally { await browser.close();server.close(); }
   if(errors.length)throw Error(errors[0]);
 })().catch(e=>{console.error(e.message);process.exit(1);});

@@ -10,7 +10,7 @@ Retain each user-selected File for the session. The virtual filesystem holds onl
 
 Use two VideoDecoders, a bounded presentation queue and a Web Audio clock. Seek from a common keyframe. Invalidate the old queue on seek or close and release decoded surfaces. Upload matching pairs through WebGL directly into Godot-owned textures. Godot 4.8 exposes native texture identifiers but has no built-in VideoFrame upload. The scoped JavaScriptBridge adapter resolves these through the export's Emscripten texture table. Retest this interface when changing export templates.
 
-The shader samples browser-converted RGB and uses the same sphere projection, horizon, zoom and narrow join as native playback. Per-frame luma matching and first-pair calibration refinement remain native features. Reading back both full-size GPU images for CPU matching would defeat the direct texture upload path. Browser support for OSV, ordinary MP4/WebM and immersive WebXR remains separate work.
+The shader samples browser-converted RGB and uses the same sphere projection, horizon, zoom and narrow join as native playback. Per-frame luma matching and first-pair calibration refinement remain native features. Reading back both full-size GPU images for CPU matching would defeat the direct texture upload path. Browser support for OSV and ordinary MP4/WebM remains separate work. [ADR-0007](0007-browser-vr.md) adds WebXR sessions and camera playback help.
 
 ## Verification
 
