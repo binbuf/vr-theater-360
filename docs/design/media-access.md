@@ -6,7 +6,7 @@ Accepted design; M1 native implementation in progress. The original player used 
 
 Native builds use the in-panel Files browser. GDScript collects directory entries, and the C++ core handles media filtering, folders-first natural sorting, playlist order, history validation, capability presets, projection detection and settings serialization. The optional native FFmpeg addon supplies additional container and codec support.
 
-The flat Web player uses the same browser with an Add file button. A user-selected image or Theora file is copied in chunks into the session’s virtual filesystem. This consumes memory proportional to the file size. Reload clears the imported library and settings. X4 INSV and MAX .360 use bounded local reads from the selected File. [WebXR](adr/0007-browser-vr.md) uses the same media session. Ordinary browser MP4/WebM, Android MediaStore/SAF, and persistent permission providers remain planned. The [native decoder and camera importer](adr/0004-native-media-compatibility.md) are optional.
+The flat Web player uses the same browser with an Add file button. A user-selected image or Theora file is copied in chunks into the session’s virtual filesystem. This consumes memory proportional to the file size. Reload clears the imported library and settings. X4 INSV and MAX .360 use bounded local reads from the selected File. [WebXR](adr/0007-browser-vr.md) uses the same media session. The [browser video adapter](adr/0008-browser-video.md) plays ordinary videos from local object URLs. Android MediaStore/SAF and persistent permission providers remain planned. The [native decoder and camera importer](adr/0004-native-media-compatibility.md) are optional.
 
 ## Files and playlists
 
@@ -55,9 +55,7 @@ Default to session-only access. Accept a user-initiated file or directory grant,
 
 Check secure context and immersive VR support. Enter WebXR from a user gesture, request local-floor tracking and keep flat mouse and touch controls available when XR is unavailable. Handle session exit, input changes and visibility. Continue authorized playback across entry. If `play()` rejects with `NotAllowedError`, show **Tap to play** and resume audio on an eligible user gesture. An interrupted request for an old file must never change the active item.
 
-Target H.264/AAC MP4 and VP9/Opus WebM. Offer AV1 and HEVC only when the browser can decode them. Drive texture updates from new video frames using `requestVideoFrameCallback` where available. Evaluate a compatible web extension or custom WebGL 2 integration that updates a texture in Godot's rendering context. WebCodecs is another decode option and still needs the texture integration. Avoid per-frame CPU pixel copies or readback. Use spherical metadata, bounded frame analysis and manual overrides for projection.
-
-The Web export supports images, Theora, and [two original camera layouts](adr/0006-browser-camera-playback.md) on systems with WebCodecs HEVC and AAC. Browser MP4/WebM playback in XR remains unverified until the texture path and device tests succeed. Report a blocked integration explicitly if the pinned toolchain cannot provide it.
+The Web export supports [ordinary video](adr/0008-browser-video.md), images, Theora and [two original camera layouts](adr/0006-browser-camera-playback.md). Standard video uses the browser’s media element. The camera layouts require WebCodecs HEVC and AAC. Both paths use the same WebGL context as Godot. Automated browser tests use a simulated XR runtime. Physical headset playback remains unverified.
 
 ### WebXR acceptance targets
 

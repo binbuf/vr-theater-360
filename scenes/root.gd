@@ -255,6 +255,9 @@ func _setup_web() -> void:
 
 func _web_action(args: Array) -> void:
 	match str(args[0]):
+		"play":
+			if bool(video_node.get_playback_snapshot().get("awaiting_play_gesture", false)):
+				video_node.toggle_pause()
 		"enter":
 			if not _xr_interface.initialize():
 				_web_failed("WebXR initialization failed.")

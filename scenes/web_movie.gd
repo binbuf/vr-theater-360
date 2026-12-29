@@ -1,6 +1,6 @@
 extends AudioStreamPlayer
-## Match CameraMovie's command boundary. WebCodecs and Web Audio are owned
-## by the browser adapter, while Godot owns both textures and the sphere.
+## Match CameraMovie's command boundary for both web backends. A regular
+## video has one texture and uses the player's existing display controls.
 
 var _movie: Variant
 var _material: ShaderMaterial
@@ -17,7 +17,7 @@ func open_camera(path: String, material: ShaderMaterial) -> void:
 	_js = Engine.get_singleton("JavaScriptBridge")
 	var bridge: Variant = _js.call("get_interface", "VRPlayerBridge")
 	_configured = false
-	_movie = bridge.openCamera(path)
+	_movie = bridge.openCamera(path) if material else bridge.openVideo(path)
 
 
 func close_camera() -> void:
@@ -55,14 +55,39 @@ func _configure() -> void:
 	_configured = true
 
 
+func video_tags() -> String:
+	return str(_movie.tags)
+
+
+func video_texture() -> ImageTexture:
+	return _front
+
+
+func video_preview() -> Image:
+	var sample: Variant = _movie.preview()
+	var bytes: PackedByteArray = _js.call("js_buffer_to_packed_byte_array", sample.data.buffer)
+	return Image.create_from_data(int(sample.width), int(sample.height), false, Image.FORMAT_RGBA8, bytes)
+
+
+func _volume() -> float:
+	return 0.0 if volume_db <= -79.0 else volume_linear
+
+
 func advance_camera() -> int:
+	if not _material:
+		if not _configured and _movie.ready:
+			var blank := Image.create_empty(int(_movie.width), int(_movie.height), false, Image.FORMAT_RGBA8)
+			_front = ImageTexture.create_from_image(blank)
+			_front_id = RenderingServer.texture_get_native_handle(_front.get_rid())
+			_configured = true
+		return int(_movie.tick(_front_id, _volume()))
 	if not str(_movie.error).is_empty():
 		return -1
 	if not _configured:
 		if _movie.queue == null:
 			return 0
 		_configure()
-	var status: int = int(_movie.tick(_front_id, _rear_id, 0.0 if volume_db <= -79.0 else volume_linear))
+	var status: int = int(_movie.tick(_front_id, _rear_id, _volume()))
 	if status == 1:
 		if _movie.shown == 1 and not _movie.max:
 			_lens("0", _movie.lenses.lens0)
@@ -78,7 +103,7 @@ func camera_error() -> String:
 
 
 func set_running(running: bool) -> void:
-	_movie.play(running)
+	_movie.play(running, _volume())
 
 
 func reposition(seconds: float) -> void:

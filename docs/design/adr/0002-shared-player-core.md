@@ -45,7 +45,7 @@ Implemented for the native M1 foundation:
 Remaining integration and validation work
 
 - Linux x86_64 and ARM64 export with the [optional decoder](0004-native-media-compatibility.md). Validate universal macOS outputs, Steam Frame hardware and Android hardware playback.
-- Browser MP4/WebM playback and physical WebXR session/input tests remain open. The flat Web build also supports two camera layouts through [WebCodecs and WebGL](0006-browser-camera-playback.md).
+- [Browser MP4/WebM playback](0008-browser-video.md) uses the same core. Physical WebXR session and input tests remain open. The flat Web build also supports two camera layouts through [WebCodecs and WebGL](0006-browser-camera-playback.md).
 - Runtime input-device detection and the gaze-only menu flow are not wired into the native menu yet; only the core input-profile policy exists. Pointer input still uses the existing `MenuView` injected-mouse path rather than a new multi-profile pointer adapter.
 - OpenXR presence is wired in `root.gd`; hardware validation on a headset remains required. Cardboard/MobileVR has no backend yet.
 - Settings/recents persistence is implemented through the core serializer and menu file I/O; Android/browser storage adapters remain open.

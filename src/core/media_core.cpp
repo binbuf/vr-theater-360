@@ -286,7 +286,7 @@ MediaCapabilities capabilities_for_preset(const std::string& preset) {
     if (preset == "theora_only" || preset == "macos" || preset == "web_legacy") {
         caps.video_exts = {"ogv"};
     } else if (preset == "web_camera") {
-        caps.video_exts = {"ogv"};
+        caps.video_exts = {"ogv", "mp4", "m4v", "mov", "webm", "mkv"};
         caps.camera_exts = {"insv", "360"};
         caps.direct_camera = true;
     } else if (preset == "web_target") {

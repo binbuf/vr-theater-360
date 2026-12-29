@@ -4,6 +4,18 @@ const fs = require('node:fs');
 const {PNG} = require('pngjs');
 const path = require('node:path');
 const http = require('node:http');
+const {execFileSync} = require('node:child_process');
+
+// Synthetic local clips exercise real browser decoders without shipping media.
+function videoFixture(dir, webm) {
+  const output = path.join(dir, webm ? 'test.webm' : 'test_VR180_SBS.mp4');
+  const source = webm ? 'testsrc2=s=320x180:r=12' :
+    "color=red:s=384x192:r=12,drawbox=x=192:w=192:h=192:c=blue:t=fill,drawbox=w=192:h=192:c=lime:t=fill:enable='gte(t,5)'";
+  execFileSync('ffmpeg',['-v','error','-y','-f','lavfi','-i',source,
+    '-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-t','12','-g','12',
+    '-c:v',webm?'libvpx-vp9':'libx264','-c:a',webm?'libopus':'aac',output]);
+  return path.resolve(output);
+}
 const {installRuntime,checkPanel,checkXR,checkStartup} = require('./web_xr.js');
 const dir = path.resolve(process.argv[2] || 'build/web/release');
 const server = http.createServer((req,res) => {
@@ -58,6 +70,8 @@ const server = http.createServer((req,res) => {
       const bridge=window.VRPlayerBridge;
       const open=bridge.openCamera;
       bridge.openCamera=path=>window.movie=open(path);
+      const video=bridge.openVideo;
+      bridge.openVideo=path=>window.localMovie=video(path);
     });
     const badPicker=page.waitForEvent('filechooser',{timeout:6000});
     await click(445,348);
@@ -68,6 +82,55 @@ const server = http.createServer((req,res) => {
     await page.waitForFunction(()=>window.movie?.error && window.movie.closed,null,{timeout:8000});
     console.log('Invalid camera rejected, picker remains usable');
     await page.evaluate(()=>window.movie=null);
+
+    for (const ext of ['.mp4','.webm','.mov','.m4v','.mkv'])
+      if (!accept.split(',').includes(ext)) throw Error('Missing '+ext+' picker');
+    const pickVideo = async file=>{
+      const picker=page.waitForEvent('filechooser',{timeout:6000});
+      await click(445,348);
+      await (await picker).setFiles(file);
+    };
+    await pickVideo({name:'broken.mp4',mimeType:'video/mp4',buffer:Buffer.alloc(32)});
+    await page.waitForFunction(()=>window.localMovie?.error && localMovie.closed,null,{timeout:8000});
+    for (const webm of [false,true]) {
+      await page.evaluate(()=>{window.previous=window.localMovie;window.localMovie=null;});
+      if (!webm) await page.evaluate(()=>{
+        const play=HTMLMediaElement.prototype.play;
+        HTMLMediaElement.prototype.play=function(){
+          HTMLMediaElement.prototype.play=play;
+          return Promise.reject(new DOMException('Tap required','NotAllowedError'));
+        };
+      });
+      await pickVideo(videoFixture(screenshots,webm));
+      if (!webm) {
+        await page.locator('#play-video').click({timeout:8000});
+        await page.locator('#play-video').waitFor({state:'hidden',timeout:5000});
+      }
+      await page.waitForFunction(()=>window.localMovie && (localMovie.error ||
+        localMovie.shown>3 && localMovie.position>0.4 && window.observed?.transport_playing),null,{timeout:12000});
+      const error=await page.evaluate(()=>localMovie.error);
+      if (error) throw Error(error);
+      if (!await page.evaluate(()=>previous.closed && localMovie.video.src.startsWith('blob:')))
+        throw Error('Browser video was not replaced cleanly');
+      await page.keyboard.press('Space');
+      await page.waitForFunction(()=>localMovie.video.paused);
+      const center = async tag=>{
+        const image=PNG.sync.read(await shot(tag));
+        const offset=(360*image.width+640)*4;
+        return image.data.subarray(offset,offset+3);
+      };
+      if (!webm && (await center('mp4-start'))[0]<220) throw Error('Expected red left-eye video');
+      await page.evaluate(()=>VRPlayerBridge.coreCall(playbackId,'seek_to','[7]'));
+      await page.waitForFunction(()=>Math.abs(localMovie.position-7)<0.1 && !localMovie.video.seeking &&
+        !JSON.parse(VRPlayerBridge.coreSnapshot(playbackId)).seeking,null,{timeout:6000});
+      await wait(250);
+      if (!webm && (await center('mp4-seek'))[1]<220) throw Error('Paused seek did not update the video');
+      await page.keyboard.press('Space');
+      await page.waitForFunction(()=>localMovie.position>7.25 && !localMovie.video.paused);
+      console.log(webm?'VP9 WebM':'H.264 MP4','play, pause, seek and resume');
+      await page.keyboard.press('Escape');
+      await wait(900);
+    }
 
     // Optional local originals exercise WebCodecs, zero-copy file access,
     // paired presentation, paused seek, resumption and a 64-bit file offset.
@@ -162,6 +225,18 @@ const server = http.createServer((req,res) => {
       if (preview.data[p]<240 || preview.data[p+2]>15) throw Error('Wrong VR180 eye or projection at x='+x);
     }
     console.log('VR180 SBS left eye fills the view');
+    // Exercise stereo through a real video texture, with a known pair
+    // of eye colours, throughout the simulated session and exit.
+    await page.keyboard.press('Escape');
+    await wait(900);
+    await page.evaluate(()=>{
+      const bridge=window.VRPlayerBridge, open=bridge.openVideo;
+      bridge.openVideo=path=>window.localMovie=open(path);
+    });
+    await pickVideo(path.resolve(screenshots,'test_VR180_SBS.mp4'));
+    await page.waitForFunction(()=>window.localMovie?.shown>2 && !localMovie.video.paused,null,{timeout:8000});
+    await page.keyboard.press('Space');
+    await page.waitForFunction(()=>localMovie.video.paused);
     await checkXR(page,shot);
     await wait(700);
     const flat = PNG.sync.read(await shot('after-xr'));
@@ -169,4 +244,4 @@ const server = http.createServer((req,res) => {
     await checkStartup(page);
   } finally { await browser.close();server.close(); }
   if(errors.length)throw Error(errors[0]);
-})().catch(e=>{console.error(e.message);process.exit(1);});
+})().catch(e=>{console.error(e);process.exit(1);});

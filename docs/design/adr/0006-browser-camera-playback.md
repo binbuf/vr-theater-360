@@ -14,7 +14,7 @@ The original factory-only alignment left visible steps along X4 edges. Refine X4
 
 For each displayed X4 or MAX pair, gather three pairs of luma profiles from the uploaded textures in one WebGL point draw. Keep the centre and both neighbouring lines separate for the two-dimensional alignment step. Read a 33 × 1,152 RGBA8 strip (152,064 bytes) into the shared [seam matcher](0005-direct-camera-playback.md#seam-correction). Pass the 384 radial shifts, tangential shifts, exposure differences and cut positions to Godot in one packed array. Clear matching history on seek and free the adapter-owned GL resources and WASM matcher on close. The synchronous read keeps corrections paired to their frame and can stall the render thread. Measure headset pacing separately. The shader applies exposure to all RGB channels on Web and to luma on native. The display textures retain the full coded dimensions.
 
-Browser support for OSV and ordinary MP4/WebM remains separate work. [ADR-0007](0007-browser-vr.md) adds WebXR sessions and camera playback help.
+Browser OSV support remains open. [ADR-0008](0008-browser-video.md) adds ordinary browser video. [ADR-0007](0007-browser-vr.md) adds WebXR sessions and camera playback help.
 
 ## Verification
 

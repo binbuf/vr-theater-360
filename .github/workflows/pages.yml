@@ -46,6 +46,7 @@ jobs:
         run: bash build.sh --platform web --release --package
       - name: Check bridge and local media playback under a project subpath
         run: |
+          if ! command -v ffmpeg >/dev/null; then sudo apt-get update && sudo apt-get install -y ffmpeg; fi
           node web/test_bridge.js
           npm install --prefix build/browser-tests --no-save --ignore-scripts playwright-core@1.58.2 pngjs@7.0.0
           NODE_PATH="$PWD/build/browser-tests/node_modules" node tests/web_export.js

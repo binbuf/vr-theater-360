@@ -33,14 +33,16 @@ static func _start_web_loader() -> void:
 		_web_load_error = "JavaScriptBridge unavailable"
 		return
 	var core_js := FileAccess.get_file_as_string("res://web/vrplayer_core.js")
+	var video_js := FileAccess.get_file_as_string("res://web/video.js")
 	var camera_js := FileAccess.get_file_as_string("res://web/camera.js")
 	var bridge_js := FileAccess.get_file_as_string("res://web/bridge.js")
 	var wasm_bytes := FileAccess.get_file_as_bytes("res://web/vrplayer_core.wasm")
-	if camera_js.is_empty() or core_js.is_empty() or bridge_js.is_empty() or wasm_bytes.is_empty():
+	if video_js.is_empty() or camera_js.is_empty() or core_js.is_empty() or bridge_js.is_empty() or wasm_bytes.is_empty():
 		_web_load_error = "Web core assets missing (run tools/build_web_core.py and include web/ files in the Web export)"
 		push_warning(_web_load_error)
 		return
 	# Local evaluation keeps the upload adapter in the WebGL module's scope.
+	js.call("eval", video_js, false)
 	js.call("eval", camera_js, false)
 	var wasm_b64 := Marshalls.raw_to_base64(wasm_bytes)
 	var code := """

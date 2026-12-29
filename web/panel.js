@@ -38,6 +38,7 @@ window.VRPanel = (() => {
       <button id="choose" class="primary">Choose file</button>
       <button id="cancel-picker">Cancel</button>
     </div>
+    <button id="play-video" class="primary" hidden>Tap to play</button>
     <button id="xr" class="primary" hidden>Enter VR</button>
     <button id="help" aria-haspopup="dialog">Help</button>
     <dialog id="start" aria-labelledby="start-title">
@@ -55,6 +56,11 @@ window.VRPanel = (() => {
         <p>Choose <b>Enter VR</b> and allow headset access. Squeeze the grip or click a thumbstick to show controls, point and pull the trigger to select, or squeeze the grip to switch hands.</p>
         <p>If the controllers disappear, close the system overlay and wake them. Check tracking on the monitor. If needed, choose <b>Exit VR</b>, connect the controllers in your XR runtime and enter again.</p>
         <button id="retry">Check again</button>
+      </section>
+      <section id="video-help">
+        <h3>Local video</h3>
+        <p>Choose <b>Files → Add file</b> for MP4, WebM, MOV, M4V, MKV or OGV. For best compatibility use H.264 with AAC in MP4 or VP9 with Opus in WebM. Other codecs depend on the browser and device.</p>
+        <p>If playback is blocked, press <b>Play</b> or Space. Use <b>Display</b> to select 180°, 360° or stereo if auto-detection misses the layout.</p>
       </section>
       <section id="camera-help">
         <h3>Camera playback · INSV and .360</h3>
@@ -89,6 +95,7 @@ window.VRPanel = (() => {
     get('#problem').hidden = !message;
     get('#help-title').textContent = camera ? 'Camera playback help' : 'Player help';
     get('#headset').hidden = camera;
+    get('#video-help').hidden = camera || !!message;
     get('#camera-help').hidden = !camera && !!message;
     if (document.pointerLockElement) document.exitPointerLock();
     if (start.open) start.close();
@@ -100,6 +107,10 @@ window.VRPanel = (() => {
   dialog.onkeydown = event => event.stopPropagation();
   start.onkeydown = event => event.stopPropagation();
   start.onclose = () => canvas.focus();
+  get('#play-video').onclick = () => {
+    action('play');
+    canvas.focus();
+  };
   get('#flat').onclick = () => start.close();
   help.onclick = () => show();
 
@@ -192,6 +203,7 @@ window.VRPanel = (() => {
       });
       probe();
     },
+    playBlocked(blocked) { get('#play-video').hidden = !blocked; },
     cameraHelp(message) { show(message,true); },
     requestPicker(open,cancel) {
       if (!active) return cancel();

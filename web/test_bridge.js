@@ -121,6 +121,24 @@ const assert = require("assert");
   assert.strictEqual(call("classify_path","X4.INSV","web_camera"),3);
   assert.strictEqual(call("classify_path","MAX.360","web_camera"),3);
   assert.strictEqual(call("classify_path","DJI.OSV","web_camera"),0);
+  for (const ext of ["MP4", "WebM", "mov", "M4V", "mkv", "ogv"])
+    assert.strictEqual(call("classify_path", "clip."+ext, "web_camera"), 1);
+  assert.strictEqual(call("classify_path", "clip.wmv", "web_camera"), 0);
+  const wasm = await require("../build/web/vrplayer_core.js")();
+  const box = (type,...data) => {
+    const result = Buffer.concat([Buffer.alloc(4),Buffer.from(type),...data]);
+    result.writeUInt32BE(result.length);
+    return result;
+  };
+  const equi = Buffer.alloc(20);
+  equi.writeUInt32BE(0x40000000,12);
+  equi.writeUInt32BE(0x40000000,16);
+  const entry = box("avc1",Buffer.alloc(78),box("st3d",Buffer.from([0,0,0,0,2])),
+                    box("sv3d",box("proj",box("equi",equi))));
+  const table = box("stbl",box("stsd",Buffer.from([0,0,0,0,0,0,0,1]),entry));
+  const track = box("trak",box("mdia",box("hdlr",Buffer.alloc(8),Buffer.from("vide")),box("minf",table)));
+  assert.strictEqual(wasm.mediaVideoTags(track), "_180_LR");
+  assert.strictEqual(wasm.mediaVideoTags(track.subarray(0,track.length-1)), "");
   const caps = call("get_capabilities", "theora_only");
   assert.deepStrictEqual(caps.video_exts, ["ogv"]);
   assert.strictEqual(call("classify_path", "clip.OGV", "theora_only"), 1);

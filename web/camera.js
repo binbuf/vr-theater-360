@@ -19,7 +19,7 @@ window.createCameraAdapter = function (Module) {
     return bytes;
   }
 
-  async function index(file, max) {
+  async function movieBox(file, limit) {
     let offset = 0;
     for (let n=0; n<128 && offset+16<=file.size; ++n) {
       const header = new DataView((await read(file,offset,offset+16)).buffer);
@@ -28,14 +28,27 @@ window.createCameraAdapter = function (Module) {
       const skip = wide ? 16 : 8;
       if (size < skip || size > file.size-offset) break;
       if (header.getUint32(4) === 0x6d6f6f76) { // moov
-        check(size <= 64*1024*1024, 'Camera index is too large.');
-        const data = Module.cameraIndex(await read(file,offset+skip,offset+size),max,file.size);
-        check(!data.error,data.error);
-        return data;
+        check(size <= limit, 'Movie index is too large.');
+        return read(file,offset+skip,offset+size);
       }
       offset += size; // skip mdat, including extended 64-bit lengths
     }
     throw new Error('Missing camera index. Choose an original X4 or MAX recording.');
+  }
+
+  async function index(file, max) {
+    const data = Module.cameraIndex(await movieBox(file,64*1024*1024),max,file.size);
+    check(!data.error,data.error);
+    return data;
+  }
+
+  async function videoTags(file) {
+    if (!/\.(mp4|m4v|mov)$/i.test(file.name)) return '';
+    try {
+      return Module.mediaVideoTags(await movieBox(file,8*1024*1024));
+    } catch {
+      return ''; // Optional metadata never prevents playback.
+    }
   }
 
   async function calibration(file) {
@@ -62,9 +75,9 @@ window.createCameraAdapter = function (Module) {
     const flip = gl.getParameter(gl.UNPACK_FLIP_Y_WEBGL);
     try {
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false);
-      for (let i=0; i<2; ++i) {
+      for (let i=0; i<frames.length; ++i) {
         const texture = GL.textures[ids[i]];
-        check(texture && !gl.isContextLost(), 'WebGL camera texture unavailable.');
+        check(texture && !gl.isContextLost(), 'WebGL video texture unavailable.');
         gl.bindTexture(gl.TEXTURE_2D,texture);
         gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,gl.RGBA,gl.UNSIGNED_BYTE,frames[i]);
       }
@@ -459,7 +472,8 @@ window.createCameraAdapter = function (Module) {
   }
 
   return {
-    retainCamera(path,file) { files.set(path,file); },
+    retainFile(path,file) { files.set(path,file); },
+    openVideo: path=>new window.LocalVideo(files.get(path),upload,videoTags),
     openCamera: path=>new Camera(path)
   };
 };

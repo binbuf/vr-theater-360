@@ -87,8 +87,10 @@
           const file = picker.files[0];
           if (!file) return receive("cancel");
           try {
-            if (/\.(insv|360)$/i.test(file.name)) {
-              receive("camera",file.name,file);
+            const kind = Module.mediaClassifyPath(file.name, "web_camera");
+            if (!kind || !file.size) return receive("unsupported");
+            if (kind === 3 || (kind === 1 && !/\.ogv$/i.test(file.name))) {
+              receive("local",file.name,file);
               return;
             }
             receive("open", file.name, file.size);

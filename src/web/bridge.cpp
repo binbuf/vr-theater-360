@@ -308,6 +308,50 @@ std::string media_photo_tags(const val& header) {
     return photo_tags(bytes);
 }
 
+// HTMLVideoElement doesn't expose spherical side data. Inspect the first
+// video sample entry of a bounded ISO BMFF movie box. Metadata is optional.
+std::string media_video_tags(const val& input) {
+    using namespace vrplayer::camera;
+    const auto bytes = convertJSArrayToNumberVector<std::uint8_t>(input);
+    Bytes movie(bytes);
+    try {
+        while (!movie.empty()) {
+            auto track = box(movie,"trak");
+            const auto media = child(track,"mdia");
+            const auto handler = child(media,"hdlr");
+            if (handler.size()<12 || be(handler,8)!=0x76696465) continue; // vide
+            const auto table = child(child(media,"minf"),"stbl");
+            const auto desc = child(table,"stsd");
+            if (desc.size()<94 || !be(desc,4)) break;
+            const auto size = be(desc,8);
+            if (size<86 || size>desc.size()-8) break;
+            const auto entry = desc.subspan(94,size-86);
+            const auto stereo = child(entry,"st3d");
+            const auto projection = child(child(entry,"sv3d"),"proj");
+            const auto equi = child(projection,"equi");
+            const auto cube = child(projection,"cbmp");
+            std::string tags;
+            if (equi.size()>=20 && !be(equi,4) && !be(equi,8)) {
+                const auto left = be(equi,12), right = be(equi,16);
+                if (!left && !right) tags = "_360";
+                if (left==0x40000000 && right==left) tags = "_180";
+            } else if (cube.size()>=12 && !be(cube,4) && !be(cube,8)) {
+                tags = "_cubemap";
+            }
+            if (stereo.size()>=5) {
+                if (stereo[4]==0) tags += "_mono";
+                if (stereo[4]==1) tags += "_TB";
+                if (stereo[4]==2) tags += "_LR";
+            }
+            if (!tags.empty()) return tags;
+            break;
+        }
+    } catch (const std::exception&) {
+        // Unrecognized box layout. The browser can still decode the video.
+    }
+    return photo_tags(bytes);
+}
+
 val media_detect_format(const std::string& name, const val& sample, int w, int h, const std::string& tags) {
     const auto pixels = convertJSArrayToNumberVector<std::uint8_t>(sample);
     const auto format = detect_format(name, pixels, w, h, tags);
@@ -438,6 +482,7 @@ EMSCRIPTEN_BINDINGS(vrplayer_core) {
         .constructor<>()
         .function("configure", &camera::WebSeam::configure)
         .function("match", &camera::WebSeam::match);
+    function("mediaVideoTags", &media_video_tags);
     function("mediaPhotoTags", &media_photo_tags);
     function("mediaDetectFormat", &media_detect_format);
     function("mediaCapabilities", &media_capabilities);

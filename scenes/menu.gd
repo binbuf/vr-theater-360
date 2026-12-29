@@ -1090,13 +1090,13 @@ func _receive_web_file(args: Array) -> void:
 	if _picker_notice.visible:
 		_picker_notice.hide()
 	match str(args[0]):
-		"open", "camera":
+		"open", "local":
 			var filename := str(args[1]).get_file().validate_filename()
-			var camera: bool = str(args[0]) == "camera"
-			_import_size = 1 if camera else int(args[2])
+			var local_video: bool = str(args[0]) == "local"
+			_import_size = 1 if local_video else int(args[2])
 			if _media_core.classify_path(filename, _preset()) == 0 or _import_size <= 0:
 				_pick_button.disabled = false
-				_browser_error.text = "Choose an image, OGV, X4 INSV or MAX .360."
+				_browser_error.text = "Choose a supported video, image, X4 INSV or MAX .360. See Help."
 				return
 			_import_path = WEB_MEDIA.path_join(filename)
 			var suffix := 1
@@ -1104,7 +1104,7 @@ func _receive_web_file(args: Array) -> void:
 				_import_path = WEB_MEDIA.path_join("%s (%d).%s" % [filename.get_basename(), suffix, filename.get_extension()])
 				suffix += 1
 			_import_file = FileAccess.open(_import_path, FileAccess.WRITE)
-			if camera:
+			if local_video:
 				# A tiny marker keeps the session listing and playlist in sync.
 				# The multi-GB File itself never enters Godot's filesystem.
 				_pick_button.disabled = false
@@ -1116,7 +1116,7 @@ func _receive_web_file(args: Array) -> void:
 				_import_file.close()
 				_import_file = null
 				var bridge: Variant = Engine.get_singleton("JavaScriptBridge").call("get_interface", "VRPlayerBridge")
-				bridge.retainCamera(_import_path, args[2])
+				bridge.retainFile(_import_path, args[2])
 				_open_directory(WEB_MEDIA)
 				_selected_path = _import_path
 				_import_path = ""
@@ -1130,6 +1130,8 @@ func _receive_web_file(args: Array) -> void:
 				var bytes: PackedByteArray = js.call("js_buffer_to_packed_byte_array", args[1])
 				_import_file.store_buffer(bytes)
 			return
+		"unsupported":
+			_browser_error.text = "Unsupported or empty file. See Help for video formats."
 		"blocked":
 			_browser_error.text = "The browser blocked the file picker. Try Add file again."
 	_pick_button.disabled = false
@@ -1342,7 +1344,7 @@ func _finish_scan(scan: BrowserScan) -> void:
 		elif scan.kind == BrowserScan.Kind.FAVORITES:
 			_selected_label.text = "Select an item and choose Favorite."
 		elif CoreBridge.is_web():
-			_selected_label.text = "Add an image, OGV, X4 INSV or MAX .360. Files stay local."
+			_selected_label.text = "Add a local video or image."
 		else:
 			_browser_error.text = "No playable media or subfolders in this folder."
 		return
@@ -1479,7 +1481,7 @@ func _on_open_pressed() -> void:
 		return
 	if _selected_folder:
 		_open_directory(_selected_path)
-	elif _is_camera(_selected_path):
+	elif _is_camera(_selected_path) or video_node.uses_browser_video(_selected_path):
 		if _preset() not in ["direct_camera", "web_camera"]:
 			_on_export_pressed()
 		elif video_node.load_media_file(_selected_path, _show_hidden_button.button_pressed):

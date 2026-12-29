@@ -49,9 +49,13 @@ const MEDIA_NONE := 0
 const MEDIA_VIDEO := 1
 const MEDIA_IMAGE := 2
 const MEDIA_CAMERA := 3
-const WebCamera := preload("res://scenes/web_camera.gd")
+const WebMovie := preload("res://scenes/web_movie.gd")
 const CAMERA_SHADER := preload("res://material/camera_sphere.gdshader")
-var camera_movie: AudioStreamPlayer
+var _direct_movie: AudioStreamPlayer
+var camera_movie: AudioStreamPlayer:
+	get:
+		return _direct_movie if camera_material else null
+var _web_video: WebMovie
 var camera_material: ShaderMaterial
 var level_horizon: bool = true
 var _pending_movie: AudioStreamPlayer
@@ -150,8 +154,8 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
-	if camera_movie:
-		_advance_camera()
+	if _direct_movie:
+		_advance_movie()
 	elif _refresh_active:
 		_update_refresh()
 	elif _backend_kind == MEDIA_VIDEO and player.stream != null and not player.paused:
@@ -173,7 +177,7 @@ func _process(delta: float) -> void:
 
 func _exit_tree() -> void:
 	cancel_camera_open()
-	_release_camera()
+	_release_movie()
 
 
 func _notification(what: int) -> void:
@@ -218,7 +222,7 @@ func _adjust_plane_size() -> void:
 	var aspect := 16.0 / 9.0
 	if current_file != "":
 		var texture: Texture2D = mono_material.albedo_texture
-		if _view_mode == VIEW_MODE.VIDEO:
+		if _view_mode == VIEW_MODE.VIDEO and not _web_video:
 			texture = player.get_video_texture()
 		if texture and texture.get_height() > 0:
 			aspect = float(texture.get_width()) / float(texture.get_height())
@@ -313,8 +317,15 @@ func _refresh_playlist(path: String) -> void:
 		_current_file_idx = 0
 
 
-# Camera opens are accepted immediately and committed only after all four
-# planes of the first synchronized pair have reached the renderer.
+func uses_browser_video(path: String, kind: int = -1) -> bool:
+	if not CoreBridge.is_web() or path.get_extension().to_lower() == "ogv":
+		return false
+	if kind < 0:
+		kind = media_core.classify_path(path, _capability_preset())
+	return kind == MEDIA_VIDEO
+
+
+# Commit a direct decoder only after its first texture upload succeeds.
 func load_media_file(path: String, include_hidden: bool = false) -> bool:
 	return _request_file(path, include_hidden, 0, -1)
 
@@ -322,9 +333,9 @@ func load_media_file(path: String, include_hidden: bool = false) -> bool:
 func _request_file(path: String, include_hidden: bool, step: int, index: int) -> bool:
 	cancel_camera_open()
 	var kind: int = media_core.classify_path(path, _capability_preset())
-	if kind == MEDIA_CAMERA:
+	if kind == MEDIA_CAMERA or uses_browser_video(path, kind):
 		if CoreBridge.is_web():
-			_pending_movie = WebCamera.new()
+			_pending_movie = WebMovie.new()
 		else:
 			_pending_movie = ClassDB.instantiate("CameraMovie") as AudioStreamPlayer
 		if not _pending_movie:
@@ -333,8 +344,9 @@ func _request_file(path: String, include_hidden: bool, step: int, index: int) ->
 		_pending_hidden = include_hidden
 		_pending_step = step
 		_pending_index = index
-		_pending_material = ShaderMaterial.new()
-		_pending_material.shader = CAMERA_SHADER
+		if kind == MEDIA_CAMERA:
+			_pending_material = ShaderMaterial.new()
+			_pending_material.shader = CAMERA_SHADER
 		add_child(_pending_movie)
 		_pending_movie.call("open_camera", path if CoreBridge.is_web() else ProjectSettings.globalize_path(path), _pending_material)
 		return true
@@ -357,12 +369,14 @@ func cancel_camera_open() -> void:
 	_pending_path = ""
 
 
-func _release_camera() -> void:
+func _release_movie() -> void:
 	if camera_movie:
 		surfaces[SURFACES.SPHERE].material_override = mono_material
-		camera_movie.call("close_camera")
-		camera_movie.queue_free()
-	camera_movie = null
+	if _direct_movie:
+		_direct_movie.call("close_camera")
+		_direct_movie.queue_free()
+	_direct_movie = null
+	_web_video = null
 	camera_material = null
 	_camera_refresh = 0
 	_camera_failed = false
@@ -390,21 +404,27 @@ func _poll_candidate() -> void:
 	camera_opened.emit(path, "")
 
 
-func _advance_camera() -> void:
+func _advance_movie() -> void:
 	if _camera_failed:
 		return
-	var status: int = int(camera_movie.call("advance_camera"))
+	var status: int = int(_direct_movie.call("advance_camera"))
 	if status < 0:
 		_camera_failed = true
-		camera_movie.call("set_running", false)
-		core.observe_error(_backend_generation, str(camera_movie.call("camera_error")))
+		_direct_movie.call("set_running", false)
+		core.observe_error(_backend_generation, str(_direct_movie.call("camera_error")))
+	elif status == 4:
+		core.observe_play_confirmed(_backend_generation)
+		playback_state_changed.emit(PLAYBACK_STATE.PLAYING)
+	elif status == 5:
+		core.observe_play_rejected(_backend_generation, "Press Play to start this video.")
+		playback_state_changed.emit(PLAYBACK_STATE.PAUSED)
 	elif status == 3:
 		_on_video_player_finished()
 	elif status == 1 and _camera_refresh != 0:
 		core.observe_refreshed(_backend_generation, _camera_refresh, _camera_target)
 		_camera_refresh = 0
 	elif status > 0:
-		core.observe_position(float(camera_movie.call("camera_position")))
+		core.observe_position(float(_direct_movie.call("camera_position")))
 
 
 func set_level_horizon(enabled: bool) -> void:
@@ -453,7 +473,7 @@ func _backend_load(path: String, kind: int, generation: int) -> void:
 	# Media replacement is transactional: stop the previous transport before
 	# attempting the new item, so a failed replacement can never leave the old
 	# video playing behind an error state.
-	_release_camera()
+	_release_movie()
 	_backend_generation = generation
 	_backend_kind = kind
 	_cancel_local_refresh()
@@ -489,39 +509,46 @@ func _backend_load(path: String, kind: int, generation: int) -> void:
 	_view_mode = VIEW_MODE.VIDEO
 	player.paused = true
 	if _pending_movie and path == _pending_path:
-		camera_movie = _pending_movie
+		_direct_movie = _pending_movie
 		camera_material = _pending_material
 		_pending_movie = null
 		_pending_material = null
 		_pending_path = ""
 		player.stream = null
-		current_file = path.get_file()
-		current_path = path
-		_refresh_playlist(path)
-		_is_stereo = false
-		_half_resolution = false
-		_apply_eye_order(false)
-		load_surface(SURFACES.SPHERE)
-		set_stereo(false)
-		set_level_horizon(level_horizon)
+		if camera_material:
+			current_file = path.get_file()
+			current_path = path
+			_refresh_playlist(path)
+			_is_stereo = false
+			_half_resolution = false
+			_apply_eye_order(false)
+			load_surface(SURFACES.SPHERE)
+			set_stereo(false)
+			set_level_horizon(level_horizon)
+			_restore_audio()
+			core.observe_load_completed(generation, true, float(_direct_movie.call("camera_length")))
+			media_loaded.emit()
+			return
+		_web_video = _direct_movie as WebMovie
 		_restore_audio()
-		core.observe_load_completed(generation, true, float(camera_movie.call("camera_length")))
-		media_loaded.emit()
-		return
-	if not _load_video_stream(path):
+	elif not _load_video_stream(path):
 		_set_idle_surface()
 		core.observe_load_completed(generation, false, 0.0, "Unable to load video")
 		return
 	current_file = path.get_file()
 	current_path = path
 	_refresh_playlist(path)
-	_apply_texture($VideoViewport.get_texture())
-	_metadata = str(player.stream.get_meta("spatial_tags", ""))
+	if _web_video:
+		_metadata = _web_video.video_tags()
+		_apply_texture(_web_video.video_texture())
+	else:
+		_apply_texture($VideoViewport.get_texture())
+		_metadata = str(player.stream.get_meta("spatial_tags", ""))
 	var hints := media_core.detect_format(current_file, null, _metadata)
 	if not _restore_profile() and _auto_mode:
 		_apply_format(hints)
 	media_loaded.emit()
-	var duration: float = maxf(0.0, player.get_stream_length())
+	var duration: float = _web_video.camera_length() if _web_video else maxf(0.0, player.get_stream_length())
 	core.observe_load_completed(generation, true, duration)
 	if _auto_mode and not bool(hints.get("complete_hints", false)):
 		_auto_detect_mode(_detect_seq, path)
@@ -539,9 +566,11 @@ func _backend_play(generation: int) -> void:
 	if _refresh_active:
 		_cancel_local_refresh()
 	_restore_audio()
-	if camera_movie:
+	if _direct_movie:
 		_camera_refresh = 0
-		camera_movie.call("set_running", true)
+		_direct_movie.call("set_running", true)
+		if _web_video:
+			return  # Wait for the browser play promise.
 	else:
 		if not player.is_playing():
 			player.play()
@@ -555,8 +584,8 @@ func _backend_pause(generation: int) -> void:
 		return
 	if _refresh_active:
 		_cancel_local_refresh()
-	if camera_movie:
-		camera_movie.call("set_running", false)
+	if _direct_movie:
+		_direct_movie.call("set_running", false)
 	elif player.is_playing():
 		player.paused = true
 	_restore_audio()
@@ -565,9 +594,9 @@ func _backend_pause(generation: int) -> void:
 
 
 func _backend_seek(generation: int, target: float) -> void:
-	if camera_movie and generation == _backend_generation:
+	if _direct_movie and generation == _backend_generation:
 		_camera_refresh = 0
-		camera_movie.call("reposition", target)
+		_direct_movie.call("reposition", target)
 		return
 	if generation != _backend_generation or player.stream == null:
 		return
@@ -575,10 +604,10 @@ func _backend_seek(generation: int, target: float) -> void:
 
 
 func _backend_refresh(generation: int, serial: int, target: float) -> void:
-	if camera_movie and generation == _backend_generation:
+	if _direct_movie and generation == _backend_generation:
 		_camera_refresh = serial
 		_camera_target = target
-		camera_movie.call("reposition", target)
+		_direct_movie.call("reposition", target)
 		return
 	if generation != _backend_generation or _backend_kind != MEDIA_VIDEO or player.stream == null:
 		return
@@ -639,8 +668,8 @@ func _backend_audio(gain_db: float, muted: bool) -> void:
 
 
 func _restore_audio() -> void:
-	if camera_movie:
-		camera_movie.volume_db = -80.0 if _audio_muted else clampf(_audio_gain_db, -80.0, 0.0)
+	if _direct_movie:
+		_direct_movie.volume_db = -80.0 if _audio_muted else clampf(_audio_gain_db, -80.0, 0.0)
 		return
 	if player == null:
 		return
@@ -852,7 +881,7 @@ func _auto_detect_mode(seq: int, path: String) -> void:
 		await RenderingServer.frame_post_draw
 		if seq != _detect_seq or _view_mode != VIEW_MODE.VIDEO:
 			return
-		var img: Image = player.get_video_texture().get_image()
+		var img: Image = _web_video.video_preview() if _web_video else player.get_video_texture().get_image()
 		if img == null or img.is_empty():
 			continue
 		var result := media_core.detect_format(path.get_file(), img, _metadata)
@@ -877,6 +906,9 @@ func load_surface(surface_id: int) -> void:
 
 
 func toggle_pause() -> void:
+	if _web_video and _camera_failed:
+		load_media_file(current_path, _playlist_include_hidden)
+		return
 	core.toggle_play_pause()
 	_drain_core_commands()
 

@@ -120,7 +120,7 @@ async function checkPanel(page,shot) {
       const adapter=window.createCameraAdapter({cameraIndex:()=>({
         front:track,rear:track,frames:1,audio:{spans:[0,1]}
       })});
-      adapter.retainCamera('test.insv',new File([Uint8Array.of(0,0,0,16,109,111,111,118,0,0,0,0,0,0,0,0)],'test.insv'));
+      adapter.retainFile('test.insv',new File([Uint8Array.of(0,0,0,16,109,111,111,118,0,0,0,0,0,0,0,0)],'test.insv'));
       const movie=adapter.openCamera('test.insv');
       await new Promise(resolve=>{
         const deadline=performance.now()+2500;

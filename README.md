@@ -34,7 +34,8 @@ It uses OpenXR on supported headsets and falls back to desktop mode when no VR d
 - **Built in:** Theora `.ogv` video; PNG, BMP, TGA, WebP, JPEG and paired-JPEG MPO images.
 - **Optional FFmpeg addon (Windows/Linux):** HEVC/AV1 and common FFmpeg containers/codecs; also
   required for camera playback and export on Windows/Linux x86-64.
-- **Web** supports images, Theora, and direct X4 INSV and GoPro MAX .360 playback on compatible HEVC systems.
+- **Web** supports images, Theora and browser-decodable MP4, WebM, MOV, M4V and MKV video.
+  Direct X4 INSV and GoPro MAX .360 playback requires compatible HEVC hardware and browser support.
 
 ## Requirements
 
@@ -142,10 +143,14 @@ python -m http.server 8000 --directory build/web/release
 ```
 
 Then open `http://localhost:8000` or visit the [browser player](https://binbuf.github.io/vr-theater-360/).
-Use **Files → Add file** to choose a local image, Theora video, Insta360 X4 8K30 INSV or
-first-generation GoPro MAX 5.6K30 .360 recording. Use the original file with both camera tracks.
-The player reads the recording in place. Nothing is uploaded or transcoded. Drag to look around,
-press Space to pause, and use the arrow keys to seek.
+Use **Files → Add file** to choose a local video or image. For broad compatibility, use
+MP4 with H.264 and AAC or WebM with VP9 and Opus. MOV, M4V, MKV and other codec combinations
+depend on the browser and device. Try the desktop player if a video or audio track is unsupported.
+Choose **Tap to play** if the browser blocks autoplay. Drag to look around, press Space to
+pause, and use the arrow keys to seek. Use **Display** to correct the projection or stereo layout.
+
+For Insta360 X4 8K30 INSV or first-generation GoPro MAX 5.6K30 .360 recordings, choose the
+original with both camera tracks. The player reads local videos without uploading or transcoding them.
 
 Camera playback needs WebGL 2 and WebCodecs with two simultaneous HEVC decoders and AAC.
 Use a current Chrome or Edge browser with hardware acceleration enabled. Codec availability
@@ -208,7 +213,7 @@ Compatibility and MP4 export use 8-bit samples. See [fidelity limits](docs/desig
 ### Current limitations
 
 - WebXR requires a compatible browser and runtime. Physical headset validation is pending.
-  Ordinary web MP4/WebM, OSV and MP4 export remain unavailable.
+  Web camera OSV playback and MP4 export remain unavailable.
   Browser camera alignment reads a small overlap strip from the GPU per displayed pair.
   Headset frame pacing depends on the browser and GPU.
 - Direct camera playback supports [specific dual-track layouts](docs/design/media-access.md#camera-imports)
