@@ -120,8 +120,9 @@ vec3 max_eac(vec3 ray) {
     float weight = 1.0-smoothstep(0.0,128.0,abs(d));
     vec3 correction = exposure_shift(weight*bias/510.0);
     delta *= weight;
-    vec2 px = vec2(start+x+delta,y);
-    vec2 repeated = vec2(start+x+64.0-delta,y);
+    float arc = weight*field.y;
+    vec2 px = vec2(start+x+delta,clamp(y+arc,0.5,1343.5));
+    vec2 repeated = vec2(start+x+64.0-delta,clamp(y-arc,0.5,1343.5));
     d -= field.w;
     if (d <= -2.5) return (max_tile(second,px,start,start+688.0)+correction);
     if (d >= 2.5) return (max_tile(second,repeated,start+688.0,start+1376.0)-correction);

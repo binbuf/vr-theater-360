@@ -74,7 +74,7 @@ window.createCameraAdapter = function (Module) {
     }
   }
 
-  // Fetch a pair of luma profiles in a single 33 × 384 draw. Use Godot's
+  // Fetch three pairs of luma profiles in one 33 × 1152 draw. Use Godot's
   // uploaded textures, restoring its bindings before the headset draw.
   class Overlap {
     init(cal,frames) {
@@ -113,13 +113,11 @@ window.createCameraAdapter = function (Module) {
         in vec4 uv;
         out vec4 color;
         float strip(highp sampler2D lens,vec2 p) {
-          vec2 v = ${cal ? '(p.yx-0.5)*vec2(-0.005,0.005)' : 'vec2(0.0,4.0/1344.0)'};
-          vec3 rgb = textureLod(lens,p,0.0).rgb + textureLod(lens,p-v,0.0).rgb + textureLod(lens,p+v,0.0).rgb;
-          return dot(rgb,vec3(0.2126,0.7152,0.0722))/3.0;
+          return dot(textureLod(lens,p,0.0).rgb,vec3(0.2126,0.7152,0.0722));
         }
         void main() {
           vec2 pair = ${cal ? 'vec2(strip(a,uv.xy),strip(b,uv.zw))' :
-            `gl_FragCoord.y < ${map.rows/2}.0 ? vec2(strip(a,uv.xy),strip(a,uv.zw)) :
+            `mod(gl_FragCoord.y,${map.ring}.0) < ${map.ring/2}.0 ? vec2(strip(a,uv.xy),strip(a,uv.zw)) :
               vec2(strip(b,uv.xy),strip(b,uv.zw))`};
           color = vec4(pair,0.0,1.0);
         }`);

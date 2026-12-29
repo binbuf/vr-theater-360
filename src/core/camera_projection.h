@@ -81,13 +81,16 @@ struct Seam {
 // Match opposite radial profiles. The lens baseline is parallel to the
 // optical axis, so parallax near the equator is primarily along z.
 class SeamMatcher {
+public:
+    static constexpr int patch_rows = 3*Seam::rows;
+private:
     static constexpr int radius = 12, states = 2*radius+1, window = 4;
     static constexpr int extent = radius+window;
     using Costs = std::array<float,states>;
     std::array<Costs,Seam::rows> costs{};
     std::array<std::array<unsigned char,states>,Seam::rows> previous{};
     using Profile = std::array<float,2*extent+1>;
-    std::array<Profile,Seam::rows*2> front, rear;
+    std::array<Profile,patch_rows> front, rear;
     Seam history;
     bool valid = false;
 
@@ -122,18 +125,88 @@ class SeamMatcher {
         for (int i=count-1; i>0; --i) k = previous[i][k];
         return solve(base,count,k);
     }
+    static int neighbour(int row, int delta, int count) {
+        if (count==Seam::rows) return (row+delta+count)%count;
+        return row/count*count+std::clamp(row%count+delta,0,count-1);
+    }
+    static float read(const Profile& profile, float x) {
+        const int n = int(x);
+        return std::lerp(profile[n],profile[n+1],x-float(n));
+    }
+
+    // Solve a small robust optical flow update about the radial match.
+    // The derivatives add because the two views move in opposite directions.
+    // Accumulate along the join for stability, never across a tile boundary.
+    struct Flow {
+        float rr = 0, rt = 0, tt = 0, re = 0, te = 0;
+        void add(float r, float t, float error) {
+            const float w = 12 / std::max(12.0f,std::abs(error));
+            rr += w*r*r;
+            rt += w*r*t;
+            tt += w*t*t;
+            re += w*r*error;
+            te += w*t*error;
+        }
+    };
+    void refine_flow(int count, float unit, Seam& field) {
+        std::array<Flow,Seam::rows> flow{};
+        for (int row=0; row<Seam::rows; ++row) {
+            const float shift = field.offset[row]/unit;
+            for (int n=extent-window+2; n<=extent+window-2; ++n) {
+                const float x = n+shift, y = n-shift;
+                const float r = (read(front[row],x+1)-read(front[row],x-1)
+                                +read(rear[row],y+1)-read(rear[row],y-1))*0.5f;
+                const float t = (read(front[row+2*Seam::rows],x)-read(front[row+Seam::rows],x)
+                                +read(rear[row+2*Seam::rows],y)-read(rear[row+Seam::rows],y))*0.5f;
+                const float error = read(rear[row],y)-read(front[row],x);
+                flow[row].add(r,t,error);
+            }
+        }
+        for (int row=0; row<Seam::rows; ++row) {
+            // Regularize weak texture and the unconstrained direction of
+            // a straight edge. A bad match must not drag the entire strip.
+            Flow f{400,0,400,0,0};
+            for (int i=-3; i<=3; ++i) {
+                const int index = neighbour(row,i,count);
+                const float w = float(4-std::abs(i))/4;
+                const auto& g = flow[index];
+                f.rr += w*g.rr;
+                f.rt += w*g.rt;
+                f.tt += w*g.tt;
+                f.re += w*g.re;
+                f.te += w*g.te;
+            }
+            const float det = f.rr*f.tt-f.rt*f.rt;
+            const float radial = (f.re*f.tt-f.te*f.rt)/det;
+            const float tangent = (f.te*f.rr-f.re*f.rt)/det;
+            field.offset[row] = std::clamp(field.offset[row]+unit*std::clamp(radial,-0.5f,0.5f),
+                                           -radius*unit,radius*unit);
+            field.tangent[row] = unit*std::clamp(tangent,-0.75f,0.75f);
+        }
+    }
 public:
     static constexpr int profile_size = 2*extent+1;
+    // Three parallel profiles per control point, one pitch apart.
+    static constexpr int lane(int index) {
+        return index < Seam::rows ? 0 : index < 2*Seam::rows ? -1 : 1;
+    }
+    static constexpr double tile_y(int index) {
+        return std::clamp((index%Seam::tile_rows)*1343.0/(Seam::tile_rows-1)+2*lane(index),0.,1343.);
+    }
+    static constexpr double patch_angle(int index) {
+        return (index%Seam::rows)*2*Seam::arc+lane(index)*Seam::pitch;
+    }
     void reset() { valid = false; }
     template<class Profiles>
-    const Seam& match(bool max_layout, bool tangential, Profiles profiles) {
+    const Seam& match(bool max_layout, bool coarse_arc, Profiles profiles) {
         const float unit = max_layout ? 2.0f : float(Seam::pitch);
-        const int samples = tangential ? Seam::rows*2 : Seam::rows;
+        // Osmo needs a wider, discrete angular search. X4 and MAX use local flow.
+        const int samples = coarse_arc ? Seam::rows*2 : patch_rows;
         for (int i=0; i<samples; ++i) profiles(i,front[i],rear[i]);
         // Estimate small tangential errors separately. Search half-row
         // increments around the closed ring, with the radial offset free.
         std::array<int,Seam::rows> arc_steps{};
-        if (tangential) {
+        if (coarse_arc) {
             for (int row=0; row<Seam::rows; ++row) {
                 costs[row].fill(1e6f);
                 for (int t=-2; t<=2; ++t) {
@@ -166,17 +239,27 @@ public:
             return 0.18f*std::abs(shift) + (valid ? std::min(4.0f,drift) : 0.0f);
         };
         for (int row=0; row<Seam::rows; ++row) {
-            const auto& left = front[!tangential ? row : (2*row+arc_steps[row]+samples)%samples];
-            const auto& right = rear[!tangential ? row : (2*row-arc_steps[row]+samples)%samples];
+            const auto& left = front[!coarse_arc ? row : (2*row+arc_steps[row]+samples)%samples];
+            const auto& right = rear[!coarse_arc ? row : (2*row-arc_steps[row]+samples)%samples];
+            Profile a, b;
+            if (!coarse_arc) {
+                for (int n=0; n<profile_size; ++n) {
+                    a[n] = (front[row+Seam::rows][n]+front[row+2*Seam::rows][n]+left[n])/3;
+                    b[n] = (rear[row+Seam::rows][n]+rear[row+2*Seam::rows][n]+right[n])/3;
+                }
+            }
+            const auto& first = coarse_arc ? left : a;
+            const auto& second = coarse_arc ? right : b;
             for (int k=0; k<states; ++k) {
                 float cost = 0;
                 for (int n=0; n<=2*window; ++n)
-                    cost += std::min(48.0f,std::abs(left[n+k]-right[n+2*radius-k]));
+                    cost += std::min(48.0f,std::abs(first[n+k]-second[n+2*radius-k]));
                 const float shift = float(k-radius);
                 costs[row][k] = cost/(2*window+1) + prior(row,shift);
             }
         }
         const int count = max_layout ? Seam::tile_rows : Seam::rows;
+        Seam estimate;
         for (int base=0; base<Seam::rows; base+=count) {
             int k = solve_strip(base,count);
             for (int i=base+count-1; i>=base; --i) {
@@ -189,9 +272,28 @@ public:
                     const float b = costs[i][k+1]-prior(i,step+1)-center;
                     if (a>0 && b>0 && a+b>2) step += 0.5f*(a-b)/(a+b);
                 }
-                const float shift = unit*step;
-                history.offset[i] = valid ? std::lerp(history.offset[i],shift,0.35f) : shift;
+                estimate.offset[i] = unit*step;
                 k = previous[i][k];
+            }
+        }
+        if (!coarse_arc) refine_flow(count,unit,estimate);
+        for (int i=0; i<Seam::rows; ++i) {
+            history.offset[i] = valid ? std::lerp(history.offset[i],estimate.offset[i],0.35f) : estimate.offset[i];
+            if (!coarse_arc) {
+                const float arc = estimate.tangent[i];
+                history.tangent[i] = valid ? std::lerp(history.tangent[i],arc,0.25f) : arc;
+                // Score the cut and exposure on the corrected profiles.
+                const float t = history.tangent[i]/unit;
+                const auto filter = [i](auto& lines, float shift) {
+                    // A triangular window centred on the fractional lane.
+                    const float low = std::max(0.0f,0.25f-shift/2);
+                    const float high = std::max(0.0f,0.25f+shift/2);
+                    for (int n=0; n<profile_size; ++n)
+                        lines[i][n] = (1-low-high)*lines[i][n]+low*lines[i+Seam::rows][n]
+                                        +high*lines[i+2*Seam::rows][n];
+                };
+                filter(front,t);
+                filter(rear,-t);
             }
         }
         // Smooth the field before warping. Row-to-row jitter bends straight
@@ -199,17 +301,19 @@ public:
         const Seam raw = history;
         std::array<float,Seam::rows> differences{};
         for (int row=0; row<Seam::rows; ++row) {
-            const int k = int(std::round(raw.offset[row]/unit));
-            const auto& left = front[!tangential ? row : (2*row+arc_steps[row]+samples)%samples];
-            const auto& right = rear[!tangential ? row : (2*row-arc_steps[row]+samples)%samples];
-            for (int n=extent-window; n<=extent+window; ++n)
-                differences[row] += std::clamp(right[n-k]-left[n+k],-12.0f,12.0f)/(2*window+1);
+            const float shift = raw.offset[row]/unit;
+            const auto& left = front[!coarse_arc ? row : (2*row+arc_steps[row]+samples)%samples];
+            const auto& right = rear[!coarse_arc ? row : (2*row-arc_steps[row]+samples)%samples];
+            const float limit = max_layout ? 32.0f : 12.0f;
+            for (int n=extent-window+1; n<=extent+window-1; ++n) {
+                const float delta = read(right,n-shift)-read(left,n+shift);
+                differences[row] += std::clamp(delta,-limit,limit)/(2*window-1);
+            }
         }
         for (int row=0; row<Seam::rows; ++row) {
             float bias = 0, radial = 0, arc = 0;
             for (int i=-5; i<=5; ++i) {
-                const int index = max_layout ? row/count*count+std::clamp(row%count+i,0,count-1)
-                                             : (row+i+count)%count;
+                const int index = neighbour(row,i,count);
                 const float weight = float(6-std::abs(i))/36;
                 // Keep foreground disparity local. A wide kernel across a
                 // depth edge superimposes both outlines at the join.
@@ -225,29 +329,28 @@ public:
         // aligned overlap. Both samples must stay inside their own profile,
         // including the feather, even for the largest allowed disparity.
         for (int row=0; row<Seam::rows; ++row) {
-            const auto& a = front[!tangential ? row : (2*row+arc_steps[row]+samples)%samples];
-            const auto& b = rear[!tangential ? row : (2*row-arc_steps[row]+samples)%samples];
+            const auto& a = front[!coarse_arc ? row : (2*row+arc_steps[row]+samples)%samples];
+            const auto& b = rear[!coarse_arc ? row : (2*row-arc_steps[row]+samples)%samples];
             const float shift = history.offset[row]/unit;
-            const auto read = [](const Profile& profile, float x) {
-                const int n = int(x);
-                return std::lerp(profile[n],profile[n+1],x-float(n));
-            };
             for (int k=0; k<states; ++k) {
                 const int d = k-radius;
                 if (float(std::abs(d))+std::abs(shift)>extent-2) {
                     costs[row][k] = 1e6f;
                     continue;
                 }
-                float cost = 0;
-                for (int j=-1; j<=1; ++j) {
-                    const float x = float(extent+d+j);
-                    const float error = read(a,x+shift)-read(b,x-shift)+history.bias[row];
-                    cost += (j==0 ? 0.5f : 0.25f)*std::min(std::abs(error),80.0f);
-                }
+                // Avoid slicing through texture with a poor match. A
+                // strong edge in only one view is usually an occlusion.
+                const auto error = [&](float x) {
+                    return read(a,x+shift)-read(b,x-shift)+history.bias[row];
+                };
+                const float x = float(extent+d);
+                const float lo = error(x-1), hi = error(x+1);
+                const float cost = 0.5f*std::abs(error(x))+0.25f*(std::abs(lo)+std::abs(hi))
+                                 + 0.35f*std::abs(hi-lo);
                 // Favour a stationary join. A low-error but wandering cut
                 // makes occluded objects pop from one lens to the other.
-                costs[row][k] = cost + 1.5f*std::abs(float(d)) + 0.3f*d*d;
-                if (valid) costs[row][k] += 2.0f*std::abs(float(d)-history.cut[row]/unit);
+                costs[row][k] = cost + 0.8f*std::abs(float(d)) + 0.10f*d*d;
+                if (valid) costs[row][k] += 4.0f*std::abs(float(d)-history.cut[row]/unit);
             }
         }
         for (int base=0; base<Seam::rows; base+=count) {
@@ -255,7 +358,7 @@ public:
             for (int i=base+count-1; i>=base; --i) {
                 const float cut = unit*(k-radius);
                 const float limit = unit*(extent-2)-std::abs(history.offset[i]);
-                const float motion = std::clamp((cut-history.cut[i])*0.25f,-unit/4,unit/4);
+                const float motion = std::clamp((cut-history.cut[i])*0.12f,-unit/8,unit/8);
                 history.cut[i] = std::clamp(valid ? history.cut[i]+motion : cut,-limit,limit);
                 k = previous[i][k];
             }
@@ -334,7 +437,9 @@ inline Footprint max_eac(Ray ray, const Seam& seam = {}) {
     const double weight = 1-Seam::smooth(std::abs(d)/128);
     const double shift = Seam::at(seam.offset,row,tile*Seam::tile_rows,Seam::tile_rows,false)*weight;
     const double bias = Seam::at(seam.bias,row,tile*Seam::tile_rows,Seam::tile_rows,false)*weight/2;
-    const Pixel left{start+x+shift,y,track}, right{start+x+64-shift,y,track};
+    const double arc = Seam::at(seam.tangent,row,tile*Seam::tile_rows,Seam::tile_rows,false)*weight;
+    const Pixel left{start+x+shift,std::clamp(y+arc,0.0,1343.0),track};
+    const Pixel right{start+x+64-shift,std::clamp(y-arc,0.0,1343.0),track};
     const double distance = d-Seam::at(seam.cut,row,tile*Seam::tile_rows,Seam::tile_rows,false);
     if (distance <= -Seam::tile_feather) return {left,{},0,bias};
     if (distance >= Seam::tile_feather) return {right,{},0,-bias};

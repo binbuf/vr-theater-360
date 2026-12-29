@@ -160,7 +160,7 @@ inline val lens_uniforms(const std::array<Lens,2>& lenses) {
 // The full-resolution decoder surfaces stay on the GPU.
 class WebSeam {
     static constexpr int width = SeamMatcher::profile_size;
-    static constexpr int size = width*Seam::rows;
+    static constexpr int size = width*SeamMatcher::patch_rows;
     SeamMatcher matcher;
     bool max_layout = false;
     std::array<uint8_t,4*size> pixels{};
@@ -193,15 +193,15 @@ public:
         if (!max_layout) refine(lenses,cal,preview);
         val result = max_layout ? val::object() : lens_uniforms(lenses);
         std::vector<float> uv(4*size);
-        for (int row=0; row<Seam::rows; ++row) {
-            const double angle = row*2*Seam::arc;
+        for (int row=0; row<SeamMatcher::patch_rows; ++row) {
+            const double angle = SeamMatcher::patch_angle(row);
             const Ray center{std::cos(angle),std::sin(angle),0};
             for (int i=0; i<width; ++i) {
                 const int d = i-width/2;
                 auto* pair = uv.data()+4*(row*width+i);
                 if (max_layout) {
                     const double x = (row/Seam::tile_rows%2 ? 2720 : 0)+656+std::clamp(d*2.,-31.5,31.5);
-                    const double y = (row%Seam::tile_rows)*1343./(Seam::tile_rows-1)+0.5;
+                    const double y = SeamMatcher::tile_y(row)+0.5;
                     pair[0]=float(x/4096);
                     pair[2]=float((x+64)/4096);
                     pair[1]=pair[3]=float(y/1344);
@@ -217,7 +217,8 @@ public:
         }
         result.set("uv",copy_array(uv.data(),uv.size()));
         result.set("width",width);
-        result.set("rows",Seam::rows);
+        result.set("rows",SeamMatcher::patch_rows);
+        result.set("ring",Seam::rows);
         return result;
     }
     val match(val samples, bool reset) {
@@ -232,6 +233,7 @@ public:
         });
         for (int i=0; i<Seam::rows; ++i) {
             field[4*i]=seam.offset[i];
+            field[4*i+1]=seam.tangent[i];
             field[4*i+2]=seam.bias[i];
             field[4*i+3]=seam.cut[i];
         }

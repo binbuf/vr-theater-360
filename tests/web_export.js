@@ -92,7 +92,8 @@ const server = http.createServer((req,res) => {
           if (seam?.byteLength!==384*16) return false;
           const field = new Float32Array(seam.buffer,seam.byteOffset,384*4);
           return field.every(Number.isFinite) && field.some((x,i)=>i%4===0 && Math.abs(x)>0.0001) &&
-            overlap.pixels.some((x,i)=>i%4===0 && x>0) && overlap.pixels.some((x,i)=>i%4===1 && x>0);
+            field.some((x,i)=>i%4===1 && Math.abs(x)>0.00001) &&
+            overlap.rows===3*384 && overlap.pixels.some((x,i)=>i%4===0 && x>0) && overlap.pixels.some((x,i)=>i%4===1 && x>0);
         });
         if (!corrected) throw Error('Missing overlap samples or alignment field');
         const image=PNG.sync.read(await shot('camera'+ext+'.playing'));

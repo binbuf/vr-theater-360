@@ -725,7 +725,7 @@ void test_formats() {
     expect(clear.cut[0] == 0, "no previous cut after seek");
     const auto& moving = matcher.match(false,false,obstruction);
     expect(std::all_of(moving.cut.begin(),moving.cut.end(),[](float v) {
-        return std::abs(v) <= camera::Seam::pitch/4+1e-8;
+        return std::abs(v) <= camera::Seam::pitch/8+1e-8;
     }), "a one-frame obstruction cannot jump the lens join");
     matcher.reset();
     const auto& fractional = matcher.match(false,false,[](int,auto& a,auto& b) {
@@ -736,6 +736,32 @@ void test_formats() {
     });
     expect(fractional.offset.front()>2*camera::Seam::pitch &&
            fractional.offset.front()<2.5*camera::Seam::pitch,"interpolate fractional radial disparity");
+    // A radial profile alone cannot distinguish these translated edges
+    // from an exposure difference. The outer lanes supply their slope.
+    const auto sideways = [](int row, auto& a, auto& b) {
+        const float level = 120.0f + 20.0f*camera::SeamMatcher::lane(row);
+        const float delta = (row/camera::Seam::tile_rows)%2 ? -8.0f : 8.0f;
+        a.fill(level-delta);
+        b.fill(level+delta);
+    };
+    matcher.reset();
+    const auto& lateral = matcher.match(false,false,sideways);
+    const auto shifted = lateral.aligned({1,0,0},0,48);
+    expect(shifted.y>0.0009 && shifted.y<0.0011 && near(shifted.z,0.0),
+           "recover tangential shift without radial motion");
+    matcher.reset();
+    const auto& faces = matcher.match(true,false,sideways);
+    const auto vertical = camera::max_eac({-1,0,0},faces);
+    expect(vertical.first.y>672.2 && vertical.second.y<670.8 &&
+           faces.tangent[95]>0.7 && faces.tangent[96]<-0.7,
+           "MAX vertical correction has opposite signs and independent tile boundaries");
+    const auto corner = camera::max_eac({-1,1,0},faces);
+    expect(corner.first.y<=1343 && corner.second.y<=1343,
+           "MAX vertical correction cannot sample beyond the face");
+    matcher.reset();
+    const auto& reset = matcher.match(true,false,ramps);
+    expect(reset.tangent.front()==0 && reset.tangent.back()==0,
+           "seeking clears sideways correction");
     const auto vr = detect_format("clip_VR180SBS.mp4", {}, 0, 0);
     expect(vr.projection == 1 && vr.stereo && vr.complete_hints, "combined VR180 prefix");
     expect(detect_format("tour_360LR.mp4", {}, 0, 0).complete_hints, "combined left-right");
