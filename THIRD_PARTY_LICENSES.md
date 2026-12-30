@@ -59,3 +59,9 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## VLC 360 plugin
+
+The seam matcher, projection corrections and regression tests adapt work from
+[binbuf/vlc-360-plugin](https://github.com/binbuf/vlc-360-plugin/tree/fd44cb2),
+copyright (c) 2027 binbuf, under the [MIT license](LICENSE).

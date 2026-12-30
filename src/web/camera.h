@@ -156,15 +156,31 @@ inline val lens_uniforms(const std::array<Lens,2>& lenses) {
     return result;
 }
 
-// A static map of paired sample positions and a small per-frame luma strip.
+// A static map of paired sample positions and a small per-frame YUV strip.
 // The full-resolution decoder surfaces stay on the GPU.
 class WebSeam {
     static constexpr int width = SeamMatcher::profile_size;
-    static constexpr int size = width*SeamMatcher::patch_rows;
+    static constexpr int profiles = width*SeamMatcher::patch_rows;
+    static constexpr int scene_size = SeamMatcher::scene_size;
+    static constexpr int rows = SeamMatcher::patch_rows + (scene_size+width-1)/width;
+    // Two adjacent RGBA8 pixels per pair. The final rows hold the interior grids.
+    static constexpr int size = 2*width*rows;
     SeamMatcher matcher;
     bool max_layout = false;
     std::array<uint8_t,4*size> pixels{};
-    std::array<float,4*Seam::rows> field{};
+    std::array<float,8*Seam::rows> field{};
+
+    // Interpolate the two aligned locations independently within the three
+    // sampled lanes. A second readback after solving would stall WebGL again.
+    float chroma(int row, int side, int channel, float x, float lane) const {
+        x = std::clamp(x,0.f,float(width-1));
+        const int i = std::min(int(x),width-2);
+        const auto line = [&](int index) {
+            const auto* p = pixels.data()+8*(width*index+i)+4*side+channel;
+            return std::lerp(float(p[0]),float(p[8]),x-i);
+        };
+        return std::lerp(line(row),line(row+(lane<0 ? 1 : 2)*Seam::rows),std::abs(lane));
+    }
 
     static void refine(std::array<Lens,2>& lenses, val cal, val preview) {
         constexpr int side = 960;
@@ -192,50 +208,76 @@ public:
         std::array<Lens,2> lenses{};
         if (!max_layout) refine(lenses,cal,preview);
         val result = max_layout ? val::object() : lens_uniforms(lenses);
-        std::vector<float> uv(4*size);
+        std::vector<float> uv(3*size);
+        const auto point = [&](int index, int side, double u, double v, int track) {
+            auto* out = uv.data()+3*(index*2+side);
+            out[0] = float(u);
+            out[1] = float(v);
+            out[2] = float(track);
+        };
         for (int row=0; row<SeamMatcher::patch_rows; ++row) {
             const double angle = SeamMatcher::patch_angle(row);
             const Ray center{std::cos(angle),std::sin(angle),0};
             for (int i=0; i<width; ++i) {
                 const int d = i-width/2;
-                auto* pair = uv.data()+4*(row*width+i);
+                const int index = row*width+i;
                 if (max_layout) {
                     const double x = (row/Seam::tile_rows%2 ? 2720 : 0)+656+std::clamp(d*2.,-31.5,31.5);
                     const double y = SeamMatcher::tile_y(row)+0.5;
-                    pair[0]=float(x/4096);
-                    pair[2]=float((x+64)/4096);
-                    pair[1]=pair[3]=float(y/1344);
+                    const int track = (row%Seam::rows)/(2*Seam::tile_rows);
+                    point(index,0,x/4096,y/1344,track);
+                    point(index,1,(x+64)/4096,y/1344,track);
                 } else {
                     const Ray ray = Seam::shift(center,d*Seam::pitch);
                     for (int t=0; t<2; ++t) {
                         const Pixel p = lenses[t].project(ray,t);
-                        pair[2*t]=float((p.x+0.5)/3840);
-                        pair[2*t+1]=float((p.y+0.5)/3840);
+                        point(index,t,(p.x+0.5)/3840,(p.y+0.5)/3840,t);
                     }
                 }
             }
         }
+        for (int i=0; i<scene_size; ++i) {
+            const auto [x,y] = SeamMatcher::scene_uv(i);
+            for (int t=0; t<2; ++t) point(profiles+i,t,x,y,t);
+        }
         result.set("uv",copy_array(uv.data(),uv.size()));
-        result.set("width",width);
-        result.set("rows",SeamMatcher::patch_rows);
-        result.set("ring",Seam::rows);
+        result.set("width",2*width);
+        result.set("rows",rows);
         return result;
     }
     val match(val samples, bool reset) {
         if (reset) matcher.reset();
+        require(samples["length"].as<unsigned>() == pixels.size(),"Invalid camera sample strip");
         val(emscripten::typed_memory_view(pixels.size(),pixels.data())).call<void>("set",samples);
+        matcher.observe([&](int track, int index) {
+            return float(pixels[8*(profiles+index)+4*track]);
+        });
         const Seam& seam = matcher.match(max_layout,false,[&](int row,auto& a,auto& b) {
-            const auto* p = pixels.data()+4*width*row;
+            const auto* p = pixels.data()+8*width*row;
             for (int i=0; i<width; ++i) {
-                a[i]=p[4*i];
-                b[i]=p[4*i+1];
+                a[i]=p[8*i];
+                b[i]=p[8*i+4];
             }
+        }, [&](const Seam& aligned, int row, double d) {
+            const float unit = max_layout ? 2.f : float(Seam::pitch);
+            const float weight = float(1-Seam::smooth(std::abs(d)/(max_layout ? 128.0 : 0.16)));
+            const float x = float(width/2+d/unit);
+            const float shift = aligned.offset[row]*weight/unit;
+            const float lane = aligned.tangent[row]*weight/unit;
+            const auto delta = [&](int channel) {
+                return chroma(row,1,channel,x-shift,-lane)-chroma(row,0,channel,x+shift,lane);
+            };
+            return std::array{delta(1),delta(2)};
         });
         for (int i=0; i<Seam::rows; ++i) {
             field[4*i]=seam.offset[i];
             field[4*i+1]=seam.tangent[i];
             field[4*i+2]=seam.bias[i];
             field[4*i+3]=seam.cut[i];
+            const int j = 4*(i+Seam::rows);
+            field[j]=seam.u[i];
+            field[j+1]=seam.v[i];
+            field[j+2]=seam.extra_feather[i];
         }
         return val(emscripten::typed_memory_view(sizeof(field),reinterpret_cast<uint8_t*>(field.data())));
     }

@@ -10,6 +10,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
+#include <numeric>
 #include <string>
 #include <vector>
 
@@ -661,6 +663,11 @@ void test_formats() {
         "MAX short final group can cover one missing tail sample only");
     motion.put(2236+384,{0,0,1});
     expect(!motion.get(2236,false) && motion.get(2620,false)->z == 1,"no stale motion after wrap");
+    expect(!camera::can_copy_plane(true,true,false,true) && !camera::can_copy_plane(true,true,true,true),
+           "planar 10-bit luma and chroma both require left alignment even without padding");
+    expect(camera::can_copy_plane(false,true,true,true) && camera::can_copy_plane(true,false,false,false) &&
+           !camera::can_copy_plane(false,true,false,false) && !camera::can_copy_plane(true,false,true,false),
+           "copy only compatible camera planes");
     expect(camera::p010_code(1023) == 65472 && camera::p010_code(64) == 4096,"P010 left alignment");
     const auto import_caps = capabilities_for_preset("desktop_camera");
     expect(classify_path("a.INSV", import_caps) == MediaType::Camera &&
@@ -909,6 +916,185 @@ void test_media_input_settings() {
     expect(ok && near(clamped.volume_percent, 100.0) && !clamped.loop, "settings clamp values");
 }
 
+namespace seam_tests {
+using namespace vrplayer::camera;
+
+void interpolation() {
+    std::array<float, SeamMatcher::profile_size> ramp;
+    std::iota(ramp.begin(), ramp.end(), 0.f);
+    for (float x : {-1.f, 0.f, 0.25f, 15.5f, 31.75f, 32.f, 33.f})
+        expect(SeamMatcher::read(ramp,x) == std::clamp(x,0.f,32.f), "profile endpoint or fractional sample");
+
+    std::array<float, Seam::rows> field{};
+    field.back() = 8;
+    field[Seam::tile_rows] = 12;
+    expect(Seam::at(field,383.5,0,Seam::rows,true) == 4, "ring interpolation wraps");
+    expect(Seam::at(field,95.5,0,Seam::tile_rows,false) == 0, "interpolation stays in tile");
+}
+
+auto flat(float a, float b) {
+    return [=](int, auto& front, auto& rear) { front.fill(a); rear.fill(b); };
+}
+
+void exposure(SeamMatcher& matcher) {
+    const Seam& equal = matcher.match(false,false,flat(100,100));
+    for (int i=0; i<Seam::rows; ++i) {
+        expect(equal.offset[i] == 0 && equal.bias[i] == 0 && equal.cut[i] == 0, "neutral flat match");
+    }
+    matcher.reset();
+    const Seam& brighter = matcher.match(false,false,flat(64,100));
+    expect(brighter.bias[0] > 0, "brighter rear increases front luma");
+    const Seam& smooth = matcher.match(false,false,flat(100,100));
+    expect(smooth.bias[0] > 0, "history persists across adjacent frames");
+    matcher.reset();
+    const Seam& reset = matcher.match(false,false,flat(100,100));
+    expect(reset.bias[0] == 0, "reset discards previous exposure");
+}
+
+void chroma(SeamMatcher& matcher) {
+    const auto colour = [](const Seam&, int row, double) {
+        return row < Seam::tile_rows ? std::array{8.f,-6.f} : std::array{0.f,0.f};
+    };
+    matcher.reset();
+    const Seam& field = matcher.match(true,false,flat(100,100),colour);
+    expect(field.u[95] == 8 && field.v[95] == -6 && field.u[96] == 0 && field.v[96] == 0,
+          "chroma correction stays in its tile");
+    const auto left = max_eac(Ray{-1,0,-0.01}.unit(),field);
+    const auto right = max_eac(Ray{-1,0,0.01}.unit(),field);
+    expect(left.u > 3 && left.v < -2 && std::abs(left.u+right.u) < 1e-5 &&
+          std::abs(left.v+right.v) < 1e-5, "opposing chroma correction outside blend");
+    expect(max_eac({-1,0,0},field).u == 0, "neutral correction at blend centre");
+    expect(max_eac(Ray{-1,0,0.5}.unit(),field).v == 0, "chroma fades away from seam");
+
+    for (int k : {-512,-128,128,512}) {
+        const auto fp = max_eac(Ray{-1,0,std::tan(k*std::numbers::pi/2624)}.unit(),field);
+        expect(std::abs(fp.first.x-(655.5+k+(k>0 ? 64 : 0))) < 1e-6 &&
+              fp.blend == 0 && std::abs(fp.u)<1e-6, "outer tile uses the correct single copy");
+    }
+
+    matcher.reset();
+    const Seam& osmo = matcher.match(false,true,[](int row,auto& a,auto& b) {
+        a.fill(100);
+        b.fill(row<Seam::rows ? 100 : 230);
+    }, [](const Seam&, int, double) { return std::array{8.f,-6.f}; });
+    expect(osmo.u[20] == 8 && osmo.v[20] == -6 && osmo.u[300] == 0 && osmo.v[300] == 0,
+           "Osmo chroma confidence follows its double-density angular profiles");
+    matcher.reset();
+    const Seam& conflict = matcher.match(false,false,flat(30,230),colour);
+    expect(conflict.u[0] == 0 && conflict.v[0] == 0, "reject poor luma agreement");
+    matcher.reset();
+    const Seam& ring = matcher.match(false,false,flat(100,100),colour);
+    expect(ring.u.back() > 0 && ring.u.back() < 8, "smooth chroma around the ring");
+    const auto faded = matcher.match(false,false,flat(30,230),colour);
+    expect(faded.u[20] == 6, "decay unreliable chroma gradually");
+    matcher.reset();
+    const Seam& extreme = matcher.match(false,false,flat(100,100),
+        [](const Seam&, int, double) { return std::array{40.f,-35.f}; });
+    expect(extreme.u[20] == 12 && extreme.v[20] == -12, "bounded chroma");
+    struct Projector {
+        Pixel project(Ray, int track) const { return {0,0,track}; }
+    };
+    const std::array<Projector,2> lenses{};
+    const auto front = dual_lens(Ray{1,0,0.01}.unit(),lenses,extreme);
+    const auto rear = dual_lens(Ray{1,0,-0.01}.unit(),lenses,extreme);
+    expect(front.first.track == 0 && rear.first.track == 1 && front.u > 5 &&
+          front.v < -5 && front.u == -rear.u && front.v == -rear.v,
+          "opposing X4 corrections include single-lens pixels");
+}
+
+void scene_changes(SeamMatcher& matcher) {
+    // A vertical split can move or brighten without invalidating history.
+    const auto before = [](int, double x, double) { return x < 0.5 ? 24.f : 144.f; };
+    const auto after = [](int, double, double y) { return y < 0.5 ? 96.f : 224.f; };
+    const auto transition = [&](auto next, bool cut) {
+        matcher.reset();
+        const auto observe = [&](auto scene) {
+            matcher.observe([&](int track, int index) {
+                const auto [x,y] = SeamMatcher::scene_uv(index);
+                return scene(track,x,y);
+            });
+        };
+        observe(before);
+        matcher.match(true,false,flat(30,230));
+        observe(next);
+        const Seam& current = matcher.match(true,false,flat(100,100));
+        if (cut) {
+            expect(current.bias[0] == 0 && current.extra_feather[0] == 0 &&
+                  current.offset[0] == 0 && current.cut[0] == 0, "fresh match on hard cut");
+        } else {
+            expect(current.bias[0] > 0 && current.extra_feather[0] > 0, "keep seam history");
+        }
+    };
+    transition(before,false);
+    transition([&](int t,double x,double y) { return before(t,1-x,y); },false);
+    transition([&](int t,double x,double y) { return before(t,x,y)+60; },false);
+    transition([&](int t,double x,double y) { return t ? before(t,x,y) : after(t,x,y); },false);
+    transition(after,true);
+}
+
+void motion(SeamMatcher& matcher) {
+    for (int shift : {-2,2}) {
+        matcher.reset();
+        for (int frame=-1; frame<=1; ++frame) {
+            const Seam& field = matcher.match(false,false,[&](int, auto& a, auto& b) {
+                for (int i=0; i<SeamMatcher::profile_size; ++i) {
+                    a[i] = i < 16+frame+shift ? 40.f : 180.f;
+                    b[i] = i < 16+frame-shift ? 40.f : 180.f;
+                }
+            });
+            expect(std::abs(field.offset[0]/Seam::pitch-shift)<0.1, "track moving edge in either direction");
+            expect(std::abs(field.cut[0])+std::abs(field.offset[0]) <= 14.001*Seam::pitch,
+                  "cut fits within shifted overlap");
+        }
+    }
+}
+
+void tiles(SeamMatcher& matcher) {
+    matcher.reset();
+    const Seam& field = matcher.match(true,false,[](int row, auto& a, auto& b) {
+        a.fill(100);
+        b.fill(100+8*((row%Seam::rows)/Seam::tile_rows));
+    });
+    for (int i=0; i<Seam::rows; ++i)
+        expect(std::abs(field.bias[i]-8*(i/Seam::tile_rows))<1e-4, "tile exposure stays independent");
+    for (Ray ray : {Ray{-1,0,0}, Ray{1,0,0}, Ray{0,-1,0}, Ray{0,1,0}}) {
+        const auto fp = max_eac(ray,field);
+        expect(fp.blend == 0.5 && fp.first.track == fp.second.track &&
+              fp.second.x-fp.first.x == 64, "MAX uses both copies at each side join");
+    }
+    // Simulate severe parallax in just one tile. The other three should
+    // retain the narrow blend, even where the rows are adjacent in memory.
+    matcher.reset();
+    const Seam& conflict = matcher.match(true,false,[](int row, auto& a, auto& b) {
+        a.fill(30);
+        b.fill((row%Seam::rows)<Seam::tile_rows ? 230.f : 30.f);
+    });
+    expect(conflict.extra_feather[95] > 0 && conflict.extra_feather[96] == 0, "local MAX feather");
+    const auto wider = max_eac(Ray{-1,0,0.01}.unit(),conflict);
+    expect(wider.blend > 0.5 && wider.blend < 1, "occluded overlap blends gradually");
+    Seam tight = conflict;
+    tight.offset.fill(20);
+    tight.cut.fill(8);
+    for (int k=-32; k<=32; ++k) {
+        const auto fp = max_eac(Ray{-1,0,std::tan(k*std::numbers::pi/2624)}.unit(),tight);
+        if (fp.blend>0)
+            expect(fp.first.x <= 686 && fp.second.x >= 689, "blend samples remain inside duplicated strip");
+    }
+    matcher.reset();
+    expect(matcher.match(true,false,flat(100,100)).extra_feather[0] == 0, "width resets on seek");
+}
+
+void run() {
+    auto matcher = std::make_unique<SeamMatcher>();
+    interpolation();
+    exposure(*matcher);
+    motion(*matcher);
+    tiles(*matcher);
+    chroma(*matcher);
+    scene_changes(*matcher);
+}
+}  // namespace seam_tests
+
 }  // namespace
 
 int main() {
@@ -920,6 +1106,7 @@ int main() {
     test_volume();
     test_home();
     test_formats();
+    seam_tests::run();
     test_media_input_settings();
     std::cout << (g_checks - g_failures) << "/" << g_checks << " core checks passed\n";
     if (g_failures != 0) {

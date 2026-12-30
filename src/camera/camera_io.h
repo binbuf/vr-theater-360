@@ -117,15 +117,23 @@ inline double sample(const AVFrame& f, int plane, Pixel p) {
     const double siting = plane && f.chroma_location == AVCHROMA_LOC_LEFT ? 0.5 : 0.0;
     const double x = std::clamp((p.x+siting+0.5)/(1<<shift)-0.5, 0.0, (f.width>>shift)-1.001);
     const double y = std::clamp((p.y+0.5)/(1<<shift)-0.5, 0.0, (f.height>>shift)-1.001);
-    const int i = int(x), j = int(y), stride = f.linesize[plane];
+    const bool p010 = f.format == AV_PIX_FMT_P010LE;
+    const bool packed = plane && (p010 || f.format == AV_PIX_FMT_NV12);
+    const int channel = packed ? 1 : plane;
+    const int step = packed ? 2 : 1;
+    const int i = int(x), j = int(y), stride = f.linesize[channel];
     const double a = x-i, b = y-j;
-    if (f.format == AV_PIX_FMT_YUV420P10LE) {
-        const auto* src = reinterpret_cast<const std::uint16_t*>(f.data[plane]+j*stride)+i;
-        return std::min(255.0, 0.25*((1-b)*((1-a)*src[0]+a*src[1]) +
-                                      b*((1-a)*src[stride/2]+a*src[stride/2+1])));
+    const auto* line = f.data[channel]+j*stride;
+    const auto interpolate = [&](const auto* src) {
+        src += step*i + (packed && plane == 2);
+        const auto* next = src + stride / int(sizeof(*src));
+        return (1-b)*((1-a)*src[0]+a*src[step]) + b*((1-a)*next[0]+a*next[step]);
+    };
+    if (p010 || f.format == AV_PIX_FMT_YUV420P10LE) {
+        const double code = interpolate(reinterpret_cast<const std::uint16_t*>(line));
+        return std::min(255.0, code/(p010 ? 256.0 : 4.0));
     }
-    const auto* src = f.data[plane] + j*stride+i;
-    return (1-b)*((1-a)*src[0]+a*src[1]) + b*((1-a)*src[stride]+a*src[stride+1]);
+    return interpolate(line);
 }
 
 inline const Seam& align_seam(SeamMatcher& matcher, const Recording& rec,
@@ -135,11 +143,17 @@ inline const Seam& align_seam(SeamMatcher& matcher, const Recording& rec,
         const int x = std::clamp(int(p.x+0.5),0,f.width-1);
         const int y = std::clamp(int(p.y+0.5),0,f.height-1);
         const auto* line = f.data[0]+y*f.linesize[0];
-        if (f.format == AV_PIX_FMT_P010LE) return float(line[2*x+1]);
-        if (f.format == AV_PIX_FMT_YUV420P10LE)
-            return float(reinterpret_cast<const std::uint16_t*>(line)[x])*0.25f;
+        if (f.format == AV_PIX_FMT_P010LE || f.format == AV_PIX_FMT_YUV420P10LE) {
+            const auto code = reinterpret_cast<const std::uint16_t*>(line)[x];
+            return float(code)/(f.format == AV_PIX_FMT_P010LE ? 256.f : 4.f);
+        }
         return float(line[x]);
     };
+    matcher.observe([&](int track, int index) {
+        const auto [x,y] = SeamMatcher::scene_uv(index);
+        const AVFrame& f = track ? b : a;
+        return luma({x*f.width-0.5,y*f.height-0.5,track});
+    });
     return matcher.match(rec.max,rec.osmo,[&](int row, auto& left, auto& right) {
         const int half = int(left.size()/2);
         if (rec.max) {
@@ -172,6 +186,32 @@ inline const Seam& align_seam(SeamMatcher& matcher, const Recording& rec,
                 values[i+half] = luma({x,y,track});
             }
         }
+    }, [&](const Seam& field, int row, double d) {
+        Pixel left{}, right{};
+        if (rec.max) {
+            const int tile = row / Seam::tile_rows;
+            const double x = (tile % 2 ? 2720 : 0) + 655.5 + d;
+            const double y = SeamMatcher::tile_y(row);
+            const double weight = 1-Seam::smooth(std::abs(d)/128);
+            const double shift = field.offset[row]*weight;
+            const double arc = field.tangent[row]*weight;
+            left = {x+shift,y+arc,tile/2};
+            right = {x+64-shift,y-arc,tile/2};
+        } else {
+            const double angle = SeamMatcher::patch_angle(row);
+            const Ray ray = Seam::shift({std::cos(angle),std::sin(angle),0},d);
+            const auto project = [&](int track) {
+                const Ray aligned = field.aligned(ray,track,row);
+                return rec.osmo ? rec.osmo_lenses[track].project(aligned,track)
+                                : rec.lenses[track].project(aligned,track);
+            };
+            left = project(0);
+            right = project(1);
+        }
+        const auto delta = [&](int plane) {
+            return float(sample(right.track ? b : a,plane,right)-sample(left.track ? b : a,plane,left));
+        };
+        return std::array{delta(1),delta(2)};
     });
 }
 

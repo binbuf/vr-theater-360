@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <numbers>
+#include <type_traits>
 
 namespace vrplayer::camera {
 
@@ -37,7 +39,7 @@ struct Pixel {
 struct Footprint {
     Pixel first, second;
     double blend;
-    double luma = 0;
+    double luma = 0, u = 0, v = 0;
 };
 
 // Per-row half-disparity in lens direction cosines or MAX tile pixels.
@@ -50,6 +52,7 @@ struct Seam {
     static constexpr double tile_feather = 2.5;
     static constexpr double arc = std::numbers::pi/rows;
     std::array<float, rows> offset{}, tangent{}, bias{}, cut{};
+    std::array<float, rows> extra_feather{}, u{}, v{};
     static double at(const std::array<float,rows>& values, double row, int base, int count, bool wrap) {
         const int i = int(row);
         const int j = i+1 < count ? i+1 : wrap ? 0 : i;
@@ -82,6 +85,12 @@ struct Seam {
 // optical axis, so parallax near the equator is primarily along z.
 class SeamMatcher {
 public:
+    static constexpr int scene_width = 20, scene_height = 12;
+    static constexpr int scene_size = scene_width*scene_height;
+    static constexpr std::array<double,2> scene_uv(int index) {
+        return {0.2+0.6*(index%scene_width+0.5)/scene_width,
+                0.2+0.6*(index/scene_width+0.5)/scene_height};
+    }
     static constexpr int patch_rows = 3*Seam::rows;
 private:
     static constexpr int radius = 12, states = 2*radius+1, window = 4;
@@ -91,6 +100,27 @@ private:
     std::array<std::array<unsigned char,states>,Seam::rows> previous{};
     using Profile = std::array<float,2*extent+1>;
     std::array<Profile,patch_rows> front, rear;
+    // A coarse interior grid keeps cut detection independent of motion at
+    // the seam. A pan can change positions while preserving the histogram.
+    struct Scene {
+        std::array<float,scene_size> luma{};
+        std::array<int,16> histogram{};
+        float mean = 0;
+
+        bool changed(const Scene& last) const {
+            int difference = 0;
+            for (std::size_t i=0; i<histogram.size(); ++i)
+                difference += std::abs(histogram[i]-last.histogram[i]);
+            if (difference < int(luma.size())) return false;
+
+            // Remove the global brightness step before comparing structure.
+            float residual = 0;
+            for (std::size_t i=0; i<luma.size(); ++i)
+                residual += std::abs((luma[i]-mean)-(last.luma[i]-last.mean));
+            return residual > 40*luma.size();
+        }
+    };
+    std::array<Scene,2> scenes{};
     Seam history;
     bool valid = false;
 
@@ -128,10 +158,6 @@ private:
     static int neighbour(int row, int delta, int count) {
         if (count==Seam::rows) return (row+delta+count)%count;
         return row/count*count+std::clamp(row%count+delta,0,count-1);
-    }
-    static float read(const Profile& profile, float x) {
-        const int n = int(x);
-        return std::lerp(profile[n],profile[n+1],x-float(n));
     }
 
     // Solve a small robust optical flow update about the radial match.
@@ -186,6 +212,14 @@ private:
     }
 public:
     static constexpr int profile_size = 2*extent+1;
+    static float read(const Profile& profile, float x) {
+        // The profile includes both endpoints. At the last sample there
+        // is no right neighbour, even when its weight would be zero.
+        if (x <= 0) return profile.front();
+        if (x >= profile_size-1) return profile.back();
+        const int n = int(x);
+        return std::lerp(profile[n],profile[n+1],x-float(n));
+    }
     // Three parallel profiles per control point, one pitch apart.
     static constexpr int lane(int index) {
         return index < Seam::rows ? 0 : index < 2*Seam::rows ? -1 : 1;
@@ -196,9 +230,30 @@ public:
     static constexpr double patch_angle(int index) {
         return (index%Seam::rows)*2*Seam::arc+lane(index)*Seam::pitch;
     }
-    void reset() { valid = false; }
-    template<class Profiles>
-    const Seam& match(bool max_layout, bool coarse_arc, Profiles profiles) {
+    void reset() {
+        history = {};
+        valid = false;
+    }
+
+    template<class Sample>
+    void observe(Sample sample) {
+        bool cut = valid;
+        for (int track=0; track<2; ++track) {
+            Scene current;
+            for (int i=0; i<scene_size; ++i) {
+                const float value = sample(track,i);
+                current.luma[i] = value;
+                current.mean += value;
+                ++current.histogram[std::clamp(int(value/16),0,15)];
+            }
+            current.mean /= float(current.luma.size());
+            cut = cut && current.changed(scenes[track]);
+            scenes[track] = current;
+        }
+        if (cut) reset();
+    }
+    template<class Profiles, class Chroma = std::nullptr_t>
+    const Seam& match(bool max_layout, bool coarse_arc, Profiles profiles, Chroma chroma = nullptr) {
         const float unit = max_layout ? 2.0f : float(Seam::pitch);
         // Osmo needs a wider, discrete angular search. X4 and MAX use local flow.
         const int samples = coarse_arc ? Seam::rows*2 : patch_rows;
@@ -363,6 +418,49 @@ public:
                 k = previous[i][k];
             }
         }
+        // Measure disagreement at the aligned cut and its neighbours. Osmo
+        // uses the selected angular profiles instead of the three-lane fit.
+        std::array<float,Seam::rows> residual{}, u{}, v{};
+        for (int i=0; i<Seam::rows; ++i) {
+            const auto& a = front[coarse_arc ? (2*i+arc_steps[i]+samples)%samples : i];
+            const auto& b = rear[coarse_arc ? (2*i-arc_steps[i]+samples)%samples : i];
+            const float shift = history.offset[i]/unit;
+            for (int d=-1; d<=1; ++d) {
+                const float x = extent + history.cut[i]/unit + d;
+                const float error = std::abs(read(a,x+shift)-read(b,x-shift)+history.bias[i]);
+                if (max_layout) residual[i] += std::min(64.f,error)/3;
+                if constexpr (!std::is_same_v<Chroma,std::nullptr_t>) {
+                    // Do not transfer colour between unrelated objects.
+                    if (error >= 24) continue;
+                    const auto delta = chroma(history,i,history.cut[i]+d*unit);
+                    const float weight = float(1-Seam::smooth((error-8)/16))/3;
+                    u[i] += weight*std::clamp(delta[0],-12.f,12.f);
+                    v[i] += weight*std::clamp(delta[1],-12.f,12.f);
+                }
+            }
+        }
+        if (max_layout) {
+            for (int i=0; i<Seam::rows; ++i) {
+                float error = 0;
+                for (int d=-2; d<=2; ++d)
+                    error += residual[neighbour(i,d,count)]*(3-std::abs(d))/9;
+                const float extra = 18.f * float(Seam::smooth((error-8)/40));
+                history.extra_feather[i] = valid ? std::lerp(history.extra_feather[i],extra,0.25f) : extra;
+            }
+        }
+        if constexpr (!std::is_same_v<Chroma,std::nullptr_t>) {
+            for (int i=0; i<Seam::rows; ++i) {
+                float du = 0, dv = 0;
+                for (int d=-3; d<=3; ++d) {
+                    const int j = neighbour(i,d,count);
+                    const float w = (4-std::abs(d))/16.f;
+                    du += w*u[j];
+                    dv += w*v[j];
+                }
+                history.u[i] = valid ? std::lerp(history.u[i],du,0.25f) : du;
+                history.v[i] = valid ? std::lerp(history.v[i],dv,0.25f) : dv;
+            }
+        }
         valid = true;
         return history;
     }
@@ -432,19 +530,33 @@ inline Footprint max_eac(Ray ray, const Seam& seam = {}) {
     const double x = std::clamp(1312 * eac(u) - 0.5, 0.0, 1311.0);
     const double start = face == 2 ? 2720 : 0;
     const double d = x-655.5;
+    // Beyond the correction radius only one copy contributes. Avoid
+    // interpolating the seam field across the rest of each side face.
+    if (std::abs(d) >= 128)
+        return {{start+x+(d>0 ? 64 : 0),y,track},{},0};
     const int tile = 2*track + (face == 2);
     const double row = y*(Seam::tile_rows-1)/1343;
     const double weight = 1-Seam::smooth(std::abs(d)/128);
-    const double shift = Seam::at(seam.offset,row,tile*Seam::tile_rows,Seam::tile_rows,false)*weight;
-    const double bias = Seam::at(seam.bias,row,tile*Seam::tile_rows,Seam::tile_rows,false)*weight/2;
+    const double offset = Seam::at(seam.offset,row,tile*Seam::tile_rows,Seam::tile_rows,false);
+    const double shift = offset*weight;
     const double arc = Seam::at(seam.tangent,row,tile*Seam::tile_rows,Seam::tile_rows,false)*weight;
     const Pixel left{start+x+shift,std::clamp(y+arc,0.0,1343.0),track};
     const Pixel right{start+x+64-shift,std::clamp(y-arc,0.0,1343.0),track};
-    const double distance = d-Seam::at(seam.cut,row,tile*Seam::tile_rows,Seam::tile_rows,false);
-    if (distance <= -Seam::tile_feather) return {left,{},0,bias};
-    if (distance >= Seam::tile_feather) return {right,{},0,-bias};
-    const double blend = Seam::smooth(0.5+distance/(2*Seam::tile_feather));
-    return {left,right,blend,bias*(1-2*blend)};
+    const double cut = Seam::at(seam.cut,row,tile*Seam::tile_rows,Seam::tile_rows,false);
+    const double distance = d-cut;
+    const double extra = Seam::at(seam.extra_feather,row,tile*Seam::tile_rows,Seam::tile_rows,false);
+    // Leave a pixel for chroma filtering at the edges of the duplicated strip.
+    const double feather = std::min(Seam::tile_feather+extra,30.5-std::abs(cut)-std::abs(offset));
+    const double blend = Seam::smooth(0.5+distance/(2*feather));
+    Footprint fp = blend == 1 ? Footprint{right,{},0} : Footprint{left,right,blend};
+    const double scale = weight*(0.5-blend);
+    const auto correction = [&](const auto& field) {
+        return scale*Seam::at(field,row,tile*Seam::tile_rows,Seam::tile_rows,false);
+    };
+    fp.luma = correction(seam.bias);
+    fp.u = correction(seam.u);
+    fp.v = correction(seam.v);
+    return fp;
 }
 
 // X4 v3 unified camera model. Calibration pixels refer to a 16000x6000
@@ -537,14 +649,16 @@ inline Footprint dual_lens(Ray ray, const std::array<Model, 2>& lenses, const Se
     const double row = Seam::ring(ray);
     const double distance = ray.z-Seam::at(seam.cut,row,0,Seam::rows,true);
     const double blend = Seam::smooth(0.5-distance/(2*Seam::feather));
-    const double bias = Seam::at(seam.bias,row,0,Seam::rows,true)*
-        (1-Seam::smooth(std::abs(ray.z)/0.16))*(0.5-blend);
+    const double scale = (1-Seam::smooth(std::abs(ray.z)/0.16))*(0.5-blend);
+    const double bias = Seam::at(seam.bias,row,0,Seam::rows,true)*scale;
+    const double u = Seam::at(seam.u,row,0,Seam::rows,true)*scale;
+    const double v = Seam::at(seam.v,row,0,Seam::rows,true)*scale;
     if (std::abs(distance) >= Seam::feather) {
         const int side = distance < 0;
-        return {lenses[side].project(seam.aligned(ray,side,row),side),{},0,bias};
+        return {lenses[side].project(seam.aligned(ray,side,row),side),{},0,bias,u,v};
     }
     return {lenses[0].project(seam.aligned(ray,0,row),0), lenses[1].project(seam.aligned(ray,1,row),1),
-            blend,bias};
+            blend,bias,u,v};
 }
 
 }  // namespace vrplayer::camera

@@ -149,7 +149,8 @@ void stitch(const Recording& rec, const std::array<Source, 2>& src, AVFrame& dst
                 double pixel = sample(*frames[map.first.track], plane, map.first);
                 if (map.blend > 0)
                     pixel += map.blend*(sample(*frames[map.second.track], plane, map.second)-pixel);
-                if (!plane) pixel = std::clamp(pixel+map.luma,0.0,255.0);
+                const double correction = plane == 0 ? map.luma : plane == 1 ? map.u : map.v;
+                pixel = std::clamp(pixel+correction,0.0,255.0);
                 if (full) pixel = plane ? 128+(pixel-128)*224/255 : 16+pixel*219/255;
                 const int shift = plane ? 1 : 0;
                 dst.data[plane][(y>>shift)*dst.linesize[plane]+(x>>shift)] = std::uint8_t(pixel+0.5);

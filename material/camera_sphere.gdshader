@@ -8,7 +8,8 @@ uniform sampler2D rear_y : filter_linear, repeat_disable;
 uniform sampler2D rear_uv : filter_linear, repeat_disable;
 uniform int camera_model = 0; // 0 X4, 1 MAX, 2 Osmo
 // Same ring and four independent MAX strips as camera::Seam.
-uniform vec4 seam_offsets[384];
+// First 384 rows hold geometry and exposure, then U, V and extra MAX half-width.
+uniform vec4 seam_offsets[768];
 uniform bool left_chroma = false;
 uniform bool browser_rgb = false;
 uniform bool p010 = false;
@@ -82,9 +83,14 @@ vec3 max_tile(bool second, vec2 px, float start, float end) {
     return planes(second,px/size,chroma/size);
 }
 
-vec3 exposure_shift(float bias) {
-    // WebCodecs has converted luma to RGB already. Preserve neutral greys.
-    return browser_rgb ? vec3(bias) : vec3(bias,0.0,0.0);
+vec3 bt709_rgb(float y, vec2 uv) {
+    return y+vec3(1.5748*uv.y, -0.187324*uv.x-0.468124*uv.y,1.8556*uv.x);
+}
+
+vec3 seam_shift(float bias, vec2 chroma, float weight) {
+    // Browser samples are already RGB. Native samples are still YUV codes.
+    vec3 delta = browser_rgb ? bt709_rgb(bias,chroma) : vec3(bias,chroma);
+    return delta * (0.5*weight / (p010 ? 65535.0/256.0 : 255.0));
 }
 
 vec3 max_eac(vec3 ray) {
@@ -110,24 +116,29 @@ vec3 max_eac(vec3 ray) {
     }
     float start = face == 2 ? 2720.0 : 0.0;
     float x = clamp(1312.0*f.x,0.5,1311.5);
+    float d = x-656.0;
+    if (abs(d) >= 128.0) {
+        float copy_start = start + (d > 0.0 ? 688.0 : 0.0);
+        return max_tile(second,vec2(start+x+(d > 0.0 ? 64.0 : 0.0),y),copy_start,copy_start+688.0);
+    }
     int base = (second ? 192 : 0) + (face == 2 ? 96 : 0);
     float row = (y-0.5)*95.0/1343.0;
-    int i = int(row);
-    vec4 field = mix(seam_offsets[base+i],seam_offsets[base+min(i+1,95)],fract(row));
-    float bias = field.z;
-    float delta = field.x;
-    float d = x-656.0;
+    int i = base+int(row);
+    int j = min(i+1,base+95);
+    vec4 field = mix(seam_offsets[i],seam_offsets[j],fract(row));
+    vec3 adjust = mix(seam_offsets[384+i].xyz,seam_offsets[384+j].xyz,fract(row));
     float weight = 1.0-smoothstep(0.0,128.0,abs(d));
-    vec3 correction = exposure_shift(weight*bias/510.0);
-    delta *= weight;
+    vec3 correction = seam_shift(field.z,adjust.xy,weight);
+    float feather = min(2.5+adjust.z,30.5-abs(field.w)-abs(field.x));
+    float delta = field.x*weight;
     float arc = weight*field.y;
     vec2 px = vec2(start+x+delta,clamp(y+arc,0.5,1343.5));
     vec2 repeated = vec2(start+x+64.0-delta,clamp(y-arc,0.5,1343.5));
     d -= field.w;
-    if (d <= -2.5) return (max_tile(second,px,start,start+688.0)+correction);
-    if (d >= 2.5) return (max_tile(second,repeated,start+688.0,start+1376.0)-correction);
+    if (d <= -feather) return (max_tile(second,px,start,start+688.0)+correction);
+    if (d >= feather) return (max_tile(second,repeated,start+688.0,start+1376.0)-correction);
     return mix((max_tile(second,px,start,start+688.0)+correction),
-               (max_tile(second,repeated,start+688.0,start+1376.0)-correction),smoothstep(-2.5,2.5,d));
+               (max_tile(second,repeated,start+688.0,start+1376.0)-correction),smoothstep(-feather,feather,d));
 }
 
 vec3 shifted(vec3 ray, vec2 delta) {
@@ -146,9 +157,9 @@ vec3 stitched(vec3 ray) {
     int j = (i+1)%384;
     vec4 field = mix(seam_offsets[i],seam_offsets[j],fract(row));
     vec2 delta = field.xy;
-    float bias = field.z;
+    vec2 chroma = mix(seam_offsets[384+i].xy,seam_offsets[384+j].xy,fract(row));
     float weight = 1.0-smoothstep(0.0,0.16,abs(ray.z));
-    vec3 correction = exposure_shift(weight*bias/510.0);
+    vec3 correction = seam_shift(field.z,chroma,weight);
     delta *= weight;
     float distance_to_cut = ray.z-field.w;
     if (distance_to_cut >= 0.0025) return (lens(shifted(ray,delta),false)+correction);
@@ -166,7 +177,7 @@ void fragment() {
     vec3 codes = raw * (p010 ? 65535.0/256.0 : 255.0);
     float y = full_range ? codes.x/(p010 ? 255.75 : 255.0) : (codes.x-16.0)/219.0;
     vec2 uv = (codes.yz-128.0)/(full_range ? (p010 ? 255.75 : 255.0) : 224.0);
-    vec3 rgb = clamp(y+vec3(1.5748*uv.y, -0.187324*uv.x-0.468124*uv.y,1.8556*uv.x),0.0,1.0);
+    vec3 rgb = clamp(bt709_rgb(y,uv),0.0,1.0);
     if (browser_rgb) rgb = raw;
     if (!OUTPUT_IS_SRGB) {
         rgb = mix(rgb/12.92,pow((rgb+0.055)/1.055,vec3(2.4)),greaterThan(rgb,vec3(0.04045)));

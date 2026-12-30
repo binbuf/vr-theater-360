@@ -152,11 +152,15 @@ const server = http.createServer((req,res) => {
         if(state.error || !state.audio) throw Error(state.error || 'Silent recording');
         const corrected = await page.evaluate(()=>{
           const {seam,overlap} = window.movie;
-          if (seam?.byteLength!==384*16) return false;
-          const field = new Float32Array(seam.buffer,seam.byteOffset,384*4);
+          if (seam?.byteLength!==2*384*16) return false;
+          const values = new Float32Array(seam.buffer,seam.byteOffset,384*8);
+          const field = values.subarray(0,384*4), color = values.subarray(384*4);
           return field.every(Number.isFinite) && field.some((x,i)=>i%4===0 && Math.abs(x)>0.0001) &&
             field.some((x,i)=>i%4===1 && Math.abs(x)>0.00001) &&
-            overlap.rows===3*384 && overlap.pixels.some((x,i)=>i%4===0 && x>0) && overlap.pixels.some((x,i)=>i%4===1 && x>0);
+            color.every((x,i)=>Number.isFinite(x) && (i%4===2 ? x>=0 && x<=18 : Math.abs(x)<=12.001)) &&
+            color.some((x,i)=>i%4<2 && Math.abs(x)>0.01) &&
+            overlap.rows===3*384+8 && overlap.width===66 &&
+            overlap.pixels.some((x,i)=>i%8===0 && x>0) && overlap.pixels.some((x,i)=>i%8===4 && x>0);
         });
         if (!corrected) throw Error('Missing overlap samples or alignment field');
         const image=PNG.sync.read(await shot('camera'+ext+'.playing'));

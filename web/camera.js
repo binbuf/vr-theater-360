@@ -87,7 +87,7 @@ window.createCameraAdapter = function (Module) {
     }
   }
 
-  // Fetch three pairs of luma profiles in one 33 × 1152 draw. Use Godot's
+  // Fetch paired YUV profiles and scene grids in one draw. Use Godot's
   // uploaded textures, restoring its bindings before the headset draw.
   class Overlap {
     init(cal,frames) {
@@ -112,8 +112,8 @@ window.createCameraAdapter = function (Module) {
         gl.deleteShader(shader);
       };
       attach(gl.VERTEX_SHADER,`
-        layout(location=0) in vec4 coords;
-        out vec4 uv;
+        layout(location=0) in vec3 coords;
+        out vec3 uv;
         void main() {
           vec2 pixel = vec2(gl_VertexID % ${map.width},gl_VertexID / ${map.width});
           gl_Position = vec4((pixel+0.5)*2.0/vec2(${map.width},${map.rows})-1.0,0,1);
@@ -123,16 +123,12 @@ window.createCameraAdapter = function (Module) {
       attach(gl.FRAGMENT_SHADER,`
         precision highp float;
         uniform highp sampler2D a, b;
-        in vec4 uv;
+        in vec3 uv;
         out vec4 color;
-        float strip(highp sampler2D lens,vec2 p) {
-          return dot(textureLod(lens,p,0.0).rgb,vec3(0.2126,0.7152,0.0722));
-        }
         void main() {
-          vec2 pair = ${cal ? 'vec2(strip(a,uv.xy),strip(b,uv.zw))' :
-            `mod(gl_FragCoord.y,${map.ring}.0) < ${map.ring/2}.0 ? vec2(strip(a,uv.xy),strip(a,uv.zw)) :
-              vec2(strip(b,uv.xy),strip(b,uv.zw))`};
-          color = vec4(pair,0.0,1.0);
+          vec3 rgb = uv.z < 0.5 ? textureLod(a,uv.xy,0.0).rgb : textureLod(b,uv.xy,0.0).rgb;
+          float y = dot(rgb,vec3(0.2126,0.7152,0.0722));
+          color = vec4(y,0.5+(rgb.b-y)/1.8556,0.5+(rgb.r-y)/1.5748,1.0);
         }`);
       gl.linkProgram(this.program);
       check(gl.getProgramParameter(this.program,gl.LINK_STATUS),gl.getProgramInfoLog(this.program));
@@ -150,7 +146,7 @@ window.createCameraAdapter = function (Module) {
         gl.bindBuffer(gl.ARRAY_BUFFER,this.buffer);
         gl.bufferData(gl.ARRAY_BUFFER,map.uv,gl.STATIC_DRAW);
         gl.enableVertexAttribArray(0);
-        gl.vertexAttribPointer(0,4,gl.FLOAT,false,0,0);
+        gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0);
         this.target = gl.createRenderbuffer();
         gl.bindRenderbuffer(gl.RENDERBUFFER,this.target);
         gl.renderbufferStorage(gl.RENDERBUFFER,gl.RGBA8,map.width,map.rows);
@@ -359,8 +355,7 @@ window.createCameraAdapter = function (Module) {
       // when a decoder stalls or the tab stops receiving animation frames.
       while (q===this.queue && q.next<frames && q.next<=q.shown+8 &&
              q.decoders[0].decodeQueueSize<6 && q.decoders[1].decodeQueueSize<6) {
-        const i = q.next++;
-        const group = Math.floor(i/30);
+        const group = Math.floor(q.next/30);
         if (motion && !q.horizon.has(group)) {
           const bytes = await packet(this.file,motion,group);
           if (q!==this.queue) return;
@@ -372,13 +367,24 @@ window.createCameraAdapter = function (Module) {
           q.horizon.set(group,data.horizon);
           q.horizon.delete(group-2);
         }
-        const pair = await Promise.all([packet(this.file,front,i),packet(this.file,rear,i)]);
+        // A synchronous seam readback can span a packet interval. Keep
+        // two pairs in flight, respecting both queues and motion groups.
+        const count = Math.min(2,frames-q.next,q.shown+9-q.next,
+          6-q.decoders[0].decodeQueueSize,6-q.decoders[1].decodeQueueSize,
+          motion ? 30-q.next%30 : 2);
+        const reads = [];
+        for (let i=q.next; i<q.next+count; ++i)
+          reads.push(packet(this.file,front,i),packet(this.file,rear,i));
+        const packets = await Promise.all(reads);
         if (q!==this.queue) return;
-        for (let side=0; side<2; ++side) {
-          const track = side ? rear : front;
-          q.decoders[side].decode(new EncodedVideoChunk({
-            type:track.key[i] ? 'key' : 'delta',timestamp:Math.round(i*frameTime*1e6),data:pair[side]
-          }));
+        for (let n=0; n<count; ++n) {
+          const i = q.next++;
+          for (let side=0; side<2; ++side) {
+            const track = side ? rear : front;
+            q.decoders[side].decode(new EncodedVideoChunk({
+              type:track.key[i] ? 'key' : 'delta',timestamp:Math.round(i*frameTime*1e6),data:packets[2*n+side]
+            }));
+          }
         }
         if (q.next===frames) await Promise.all([q.decoders[0].flush(),q.decoders[1].flush()]);
       }
@@ -388,12 +394,21 @@ window.createCameraAdapter = function (Module) {
       const track = this.data.audio;
       while (q===this.queue && q.nextAudio<track.spans.length/2 &&
              q.nextAudio*audioTime<this.position+0.5 && q.decoders[2].decodeQueueSize<16) {
-        const i = q.nextAudio++;
-        const data = await packet(this.file,track,i);
+        // Keep AAC ahead even when the render thread is busy uploading
+        // two high-resolution surfaces. Submit in timestamp order after the read.
+        const reads = [];
+        const limit = Math.min(track.spans.length/2, q.nextAudio+4,
+          q.nextAudio+16-q.decoders[2].decodeQueueSize);
+        for (let i=q.nextAudio; i<limit && i*audioTime<this.position+0.5; ++i)
+          reads.push(packet(this.file,track,i));
+        const packets = await Promise.all(reads);
         if (q!==this.queue) return;
-        q.decoders[2].decode(new EncodedAudioChunk({
-          type:'key',timestamp:Math.round(i*audioTime*1e6),data
-        }));
+        for (const data of packets) {
+          const i = q.nextAudio++;
+          q.decoders[2].decode(new EncodedAudioChunk({
+            type:'key',timestamp:Math.round(i*audioTime*1e6),data
+          }));
+        }
         if (q.nextAudio===track.spans.length/2) await q.decoders[2].flush();
       }
     }

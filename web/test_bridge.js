@@ -125,6 +125,30 @@ const assert = require("assert");
     assert.strictEqual(call("classify_path", "clip."+ext, "web_camera"), 1);
   assert.strictEqual(call("classify_path", "clip.wmv", "web_camera"), 0);
   const wasm = await require("../build/web/vrplayer_core.js")();
+  // Exercise the packed WebGL readback even on CI without HEVC support.
+  const matcher = new wasm.WebSeam();
+  const map = matcher.configure(null, null);
+  assert.strictEqual(map.width, 66);
+  assert.strictEqual(map.rows, 1160);
+  const strip = new Uint8Array(map.width * map.rows * 4);
+  const grid = 3 * 384 * map.width * 4;
+  const match = (conflict, cut) => {
+    for (let i = 0; i < grid; i += 8) {
+      strip.set([100, 128, 128, 255, conflict ? 240 : 100, 136, 122, 255], i);
+    }
+    for (let i = 0; i < 240; ++i) {
+      const value = cut ? (i < 120 ? 96 : 224) : (i % 20 < 10 ? 24 : 144);
+      strip[grid + 8*i] = strip[grid + 8*i + 4] = value;
+    }
+    const bytes = matcher.match(strip, false);
+    assert.strictEqual(bytes.byteLength, 384 * 32);
+    return new Float32Array(bytes.buffer, bytes.byteOffset + 384 * 16, 4);
+  };
+  assert.deepStrictEqual([...match(false, false)], [8, -6, 0, 0]);
+  assert.deepStrictEqual([...match(true, false)], [6, -4.5, 4.5, 0]);
+  assert.deepStrictEqual([...match(false, true)], [8, -6, 0, 0]);
+  matcher.delete();
+
   const box = (type,...data) => {
     const result = Buffer.concat([Buffer.alloc(4),Buffer.from(type),...data]);
     result.writeUInt32BE(result.length);

@@ -233,7 +233,7 @@ class CameraDecoder {
             const int height = f.height >> uv;
             if (buffer.size() != row*height) buffer.resize(row*height);
             auto* dst = buffer.ptrw();
-            if ((!uv || !planar) && ten == high && f.linesize[uv] == row) {
+            if (can_copy_plane(planar,ten,uv != 0,high) && f.linesize[uv] == row) {
                 std::memcpy(dst,f.data[uv],row*height);
                 continue;
             }
@@ -296,6 +296,7 @@ class CameraDecoder {
             pair.left_chroma = left;
             if (f->hw_frames_ctx) {
                 checked(av_hwframe_transfer_data(q.transfer.get(),f,0),"Read hardware camera frame");
+                q.transfer->chroma_location = f->chroma_location;
                 f = q.transfer.get();
             } else pair.hardware = false;
             planes[i] = f;
@@ -306,10 +307,12 @@ class CameraDecoder {
             cfg.x4 = rec.lenses;
         }
         const auto& seam = align_seam(matcher,rec,*planes[0],*planes[1]);
-        if (pair.seam.size() != Seam::rows) pair.seam.resize(Seam::rows);
+        if (pair.seam.size() != 2*Seam::rows) pair.seam.resize(2*Seam::rows);
         auto* values = pair.seam.ptrw();
-        for (int i=0; i<Seam::rows; ++i)
+        for (int i=0; i<Seam::rows; ++i) {
             values[i] = godot::Vector4(seam.offset[i],seam.tangent[i],seam.bias[i],seam.cut[i]);
+            values[i+Seam::rows] = godot::Vector4(seam.u[i],seam.v[i],seam.extra_feather[i],0);
+        }
         last = time;
         ++out.tail;
     }
